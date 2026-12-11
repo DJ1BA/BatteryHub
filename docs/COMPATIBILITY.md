@@ -58,16 +58,17 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Гарнитуры / Headsets | Corsair Void and Void v2, HS70 Pro, HS80 MAX, HS80 RGB, Virtuoso XT |
 | Гарнитуры / Headsets | HyperX Cloud III S, Stinger 3, Cloud II Core, Cloud III, Cloud II, Flight, Stinger Core, Alpha |
 | Гарнитуры / Headsets | ASUS ROG Pelta; Audeze Maxwell and Maxwell 2; Fractal Design Scape; Jabra headsets on Link 390; JBL Quantum 800; ROCCAT Syn Max Air; Sony INZONE H5 and PULSE 3D |
+| Гарнитуры / Headsets | MCHOSE V9 Pro, V9 Pro 2, V9 Turbo+ and X9 |
 | Мыши / Mice | Logitech Unifying, Bolt and LIGHTSPEED; supported Razer, SteelSeries Aerox, Prime and Rival; ASUS ROG/TUF and OMNI; Corsair Slipstream, Scimitar Elite SE, M65 RGB Ultra |
 | Мыши / Mice | ATK/VXE NK NANO, 8K and ZERO; Rapoo VT3 Max Gen2 and VT9 PRO; Keychron M1–M7 and Nape Pro; HyperX Pulsefire Saga Pro and Haste 2 Wireless |
-| Мыши / Mice | MCHOSE K7, L7, M7, A7, V9 Pro, G3 V2, X9 and supported GLW receivers; AULA X9 Ultra and V9; AJAZZ AJ139 V2 MC, AJ179 and 8K; AM Infinity 8K |
+| Мыши / Mice | MCHOSE K7, K7 V2 Ultra+, L7, M7, A7 and G3 V2; AULA X9 Ultra, V9 and V9 Max+; AJAZZ AJ139 V2 MC, AJ159P, AJ159 APEX and AJ179-family receivers; AM Infinity 8K |
 | Мыши / Mice | Pulsar, Kysona, LAMZU, VGN, Red Square, Ardor, Scyrox V6 and V8, Gravastar Mercury X, IO Aurora, Dark Project ME5 Pro and Force One Phantom PRO on supported CompX receivers |
 | Мыши / Mice | Attack Shark, Delux and Inphic on supported Xenta receivers; Attack Shark R3, EWEADN GS01, AJAZZ and Akko Air 01 on supported Rongyuan receivers; EWEADN X23 Pro |
 | Мыши / Mice | Smailwolf RS6, VGN Dragonfly 3 Pro, Darmoshark M3, M3S and M3 PRO, WLMOUSE Beast X family, Ninjutso Sora V2, supported DriverCore receivers |
 | Мыши / Mice | Endgame Gear OP1w / XM2w 4k, G-Wolves HTS / HTX / HSK / Fenrir, Hitscan Hyperlight X / Hyperlight N / Hyperlight, ZOWIE DW / U2, NZXT Lift Elite, FNATIC BOLT |
-| Мыши / Mice | Redragon M913 / M915RGB-WL and supported SinoWealth receivers; DAREU EM901X, Fantech Helios Go XD5, Niceboy MW400, Machenike L7 Mix, IPI PIAO, Incott 8K and RAWM Leviathan V4 |
-| Клавиатуры / Keyboards | Supported Logitech, Razer, ASUS ROG OMNI, AULA / MCHOSE and Keychron receivers; AULA F108 Pro, AJAZZ AK820 MAX / AK35I Pro V3 / AK980 V2, DAREU EK75 Pro, MCHOSE G75 V2 / G87 V2 / K99 V3 |
+| Мыши / Mice | Redragon M913 / M915RGB-WL and supported SinoWealth receivers; DAREU EM901X, Fantech Helios Go XD5 and Raigor III, Niceboy MW400, Empire Gaming RF908, Machenike L7 Mix, IPI PIAO, Incott 8K and RAWM Leviathan V4 |
+| Клавиатуры / Keyboards | Supported Logitech, Razer, ASUS ROG OMNI and Keychron receivers; AULA F75 / F87 Pro / F87 Pro V2C / F99 / F99 Pro / F108 Pro, AJAZZ AK820 MAX / AK35I Pro V3 / AK980 V2, DAREU EK75 Pro, MCHOSE G75 V2 / G87 V2 / K99 V3 |
 | Клавиатуры / Keyboards | Supported PMO, WOBKEY, Cidoo and EVO80 wireless receivers; VGN, VXE and ATK models using the supported Evision interface |
 | Геймпады / Controllers | Sony DualShock 4, DualSense and DualSense Edge; Nintendo Joy-Con and Switch Pro; supported Xbox or XInput controllers; Steam Controller (2026) |
-| Геймпады / Controllers | Flydigi Apex 6 / Vader 5 Pro, BEITONG KP70 / KP20, GameSir G7 Pro 8K in XInput mode |
+| Геймпады / Controllers | Flydigi Apex 6 / Apex 6 Pro / Vader 5 Pro, BEITONG KP70 / KP20, GameSir G7 Pro 8K PC (Aimlabs) in XInput mode |
 | Bluetooth and standard HID | Apple AirPods and supported Beats; Moto Buds / Buds+ / Bass; Bluetooth Battery Service, Fast Pair, standard HID Battery Strength; phones with available Bluetooth battery data are experimental |
