@@ -1,0 +1,34 @@
+name: Поддержка устройства
+description: Предложить новую модель или способ подключения
+title: "[Устройство] "
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Точная модель
+      placeholder: Производитель, модель и ревизия, если известна
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Способ подключения
+      options:
+        - USB-приёмник 2,4 ГГц
+        - Bluetooth
+        - USB-кабель
+        - Другой
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Что показывает BatteryHub
+      description: Укажите версию BatteryHub и что видно после подключения. Если известны реальные показания заряда, укажите, где их видите.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Идентификаторы и диагностика
+      description: Добавьте VID/PID или выдержку из отчёта о подключении. Удалите серийные номера, Bluetooth-адреса и уникальные пути устройств. [Как собрать данные](https://github.com/DJ1BA/BatteryHub/blob/main/docs/DEVICE-SUPPORT.md)

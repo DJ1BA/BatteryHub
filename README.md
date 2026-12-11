@@ -2,6 +2,8 @@
 
 BatteryHub показывает заряд беспроводных устройств на панели задач Windows. Поддерживаемые устройства могут передавать заряд по Bluetooth, через USB-приёмник 2,4 ГГц или по кабелю. Возможности зависят от модели и способа подключения.
 
+**[Скачать для Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Сайт](https://dj1ba.github.io/BatteryHub/) · [Добавить устройство](docs/DEVICE-SUPPORT.md)
+
 ## Установка
 
 1. Откройте [последний релиз](https://github.com/DJ1BA/BatteryHub/releases/latest) и скачайте **BatteryHub-Taskbar-Setup** из раздела **Assets**. **Source code** — архив исходников.
@@ -23,6 +25,13 @@ BatteryHub показывает заряд беспроводных устрой
 | Привязка виджета, тема, язык и автозапуск | **Настройки** |
 
 Для неподдерживаемой модели полезны точное название, способ подключения и обезличенный отчёт. См. [как добавить устройство, в том числе с помощью ИИ](docs/DEVICE-SUPPORT.md), [историю версий с 1.0.0](CHANGELOG.md) и [замеры производительности](docs/PERFORMANCE.md).
+
+<details>
+<summary>Посмотреть эквалайзер ATK N9 Ultra</summary>
+
+<img src="site/equalizer.png" alt="Десятиполосный эквалайзер ATK N9 Ultra в BatteryHub" width="520">
+
+</details>
 
 ## Сборка
 
