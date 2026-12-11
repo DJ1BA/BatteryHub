@@ -1,0 +1,100 @@
+//! Release history of this BatteryHub project (the local build), shown in Help.
+//! Only this project's own versions belong here. The upstream ferloom and krisgfx9 releases are
+//! attribution (see README and RELEASE_NOTES.md), not versions of this build, and are never
+//! fetched or installed. New local release: add an entry at the top and bump VERSION.
+
+/// One release of this project. `notes` is shown in Help when the version is clicked.
+pub struct LocalRelease {
+    /// Matches the VERSION file at the time of the release ("1.9.1").
+    pub version: &'static str,
+    /// Release date, DD.MM.YYYY.
+    pub date: &'static str,
+    pub notes: &'static str,
+}
+
+/// Public BatteryHub releases since 1.0, newest first.
+pub const HISTORY: &[LocalRelease] = &[
+    LocalRelease {
+        version: "1.1.7",
+        date: "11.12.2026",
+        notes: "Кнопки пресетов подстраиваются под подписи на выбранном языке. В приложении отображаются выпуски начиная с 1.0.0.",
+    },
+    LocalRelease {
+        version: "1.1.6",
+        date: "11.12.2026",
+        notes: "«Применить» закреплено во вкладке «Гарнитура». В эквалайзере увеличены отступы. N9 Ultra остаётся в списке при подключении по USB, даже если кабель не возвращает уровень заряда.",
+    },
+    LocalRelease {
+        version: "1.1.5",
+        date: "11.12.2026",
+        notes: "В эквалайзере кнопки «Сохранить» и «Применить пресет» закреплены в нижней панели и остаются видимыми при прокрутке уменьшенного окна.",
+    },
+    LocalRelease {
+        version: "1.1.4",
+        date: "11.12.2026",
+        notes: "Кнопка «Сохранить» закреплена в нижней панели автоматизации и остаётся видимой при прокрутке расширенных параметров.",
+    },
+    LocalRelease {
+        version: "1.1.3",
+        date: "11.12.2026",
+        notes: "Окно настроек стало уже по умолчанию. Эквалайзер и редактор автоматизации уплотнены, чтобы основные кнопки оставались видны при обычном размере окна.",
+    },
+    LocalRelease {
+        version: "1.1.2",
+        date: "11.12.2026",
+        notes: "Полные названия устройств показываются при наведении на сокращённые. Ширина навигации зависит от языка, кнопки подстроены под подписи, страницы заряда, диагностики и параметров стали компактнее.",
+    },
+    LocalRelease {
+        version: "1.1.1",
+        date: "11.12.2026",
+        notes: "Убраны обводки вокруг кнопок, вкладок и пунктов навигации. Выбранные элементы выделены заливкой, фокус отмечен коротким штрихом.",
+    },
+    LocalRelease {
+        version: "1.1.0",
+        date: "11.12.2026",
+        notes: "В настройках сохраняется выбранное устройство. Заряд, история, звук, диагностика и параметры собраны в одном окне. Диагностика показывает следующий шаг, игровые правила вынесены в «Автоматизацию». Кнопки, типографика и обе темы обновлены.",
+    },
+    LocalRelease {
+        version: "1.0.1",
+        date: "11.12.2026",
+        notes: "Диагностика, поддержка и дополнительные инструменты разделены на вкладки. Длинные подписи переносятся, поля и кнопки выравниваются при изменении ширины и масштаба. Обновлены страницы настроек, история заряда, статистика, эквалайзер и всплывающие меню.",
+    },
+    LocalRelease {
+        version: "1.0.0",
+        date: "07.12.2026",
+        notes: "Обзор устройств, история заряда, диагностика и эквалайзер ATK N9 Ultra открываются внутри главного окна. Исправлен вылет эквалайзера при работе мышью. Быстрые действия остались в меню устройств, полный список доступен через «Управление устройством». Для мыши доступны параметры Windows, для контроллера — запуск DSX из Steam. Текст кнопок выровнен по вертикали.",
+    },
+];
+
+/// The entry of the running version, if the history lists it.
+pub fn current() -> Option<&'static LocalRelease> {
+    HISTORY.iter().find(|r| r.version == crate::install::VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_lists_this_build() {
+        assert!(!HISTORY.is_empty());
+        assert!(current().is_some(), "VERSION must have an entry in releases::HISTORY");
+        assert_eq!(current().unwrap().version, crate::install::VERSION);
+    }
+
+    #[test]
+    fn history_is_newest_first_and_unique() {
+        for w in HISTORY.windows(2) {
+            // scheme_cmp: the own 0.x numbering follows the legacy local 1.9.1 (one-time renumbering).
+            assert!(crate::install::scheme_cmp(w[0].version, w[1].version).is_gt(), "{} must be newer than {}", w[0].version, w[1].version);
+        }
+    }
+
+    #[test]
+    fn entries_are_complete() {
+        for r in HISTORY {
+            assert!(!r.version.is_empty() && !r.date.is_empty() && !r.notes.is_empty());
+            assert!(r.version.chars().all(|c| c.is_ascii_digit() || c == '.'), "{}", r.version);
+        }
+    }
+}
