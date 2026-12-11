@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="See battery levels for wireless devices on the Windows taskbar. Download BatteryHub or learn how to add support for your own device.">
+  <title>BatteryHub — Battery levels on the Windows taskbar</title>
+  <link rel="alternate" hreflang="en" href="https://dj1ba.github.io/BatteryHub/en/">
+  <link rel="alternate" hreflang="ru" href="https://dj1ba.github.io/BatteryHub/">
+  <link rel="icon" href="../batteryhub.png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../links.js" defer></script>
+</head>
+<body>
+  <header class="top wrap">
+    <a class="brand" href="#home"><img src="../batteryhub.png" alt="" width="30" height="30">BatteryHub</a>
+    <nav aria-label="Page sections">
+      <a href="#start">Installation</a>
+      <a href="#support">Device support</a>
+      <a href="https://github.com/DJ1BA/BatteryHub" data-github="">GitHub</a>
+      <a class="language" href="../" lang="ru" hreflang="ru">Русский</a>
+    </nav>
+  </header>
+  <main id="home" class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div>
+        <h1 id="hero-title">Battery levels on the Windows taskbar</h1>
+        <p>Check your mouse, headset, or controller battery from the Windows taskbar. Open BatteryHub to see charge history and diagnose a connection.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/DJ1BA/BatteryHub/releases/latest" data-github="/releases/latest">Download for Windows</a>
+          <a class="button secondary" href="https://github.com/DJ1BA/BatteryHub" data-github="">Source code</a>
+        </div>
+        <small>Windows 10 and 11 · x64 · GPL-3.0-or-later</small>
+      </div>
+      <figure>
+        <img src="../equalizer.png" alt="The ten-band ATK N9 Ultra equalizer in BatteryHub, with fixed action buttons" width="580" height="493" fetchpriority="high">
+        <figcaption>ATK N9 Ultra equalizer in BatteryHub</figcaption>
+      </figure>
+    </section>
+    <section class="cards" aria-label="Features">
+      <article><h2>Battery and history</h2><p>See the latest reading and charge history, and set a low battery alert for each device.</p></article>
+      <article><h2>Connection diagnostics</h2><p>See how the device was found, when BatteryHub last read its battery level, and what you can check next.</p></article>
+      <article><h2>Audio and automation</h2><p>Use hardware EQ on the ATK N9 Ultra and switch presets automatically when you launch a game.</p></article>
+    </section>
+    <section id="start" class="guide">
+      <h2>Install BatteryHub</h2>
+      <ol>
+        <li>Open the <a href="https://github.com/DJ1BA/BatteryHub/releases/latest" data-github="/releases/latest">latest release</a> and select <strong>BatteryHub-Taskbar-Setup</strong> under Assets.</li>
+        <li>Run the installer and open BatteryHub from the taskbar.</li>
+        <li>Connect your device. If it is missing, choose <strong>Help → Search devices</strong>, then check the connection report.</li>
+      </ol>
+      <p class="links"><a href="https://github.com/DJ1BA/BatteryHub/blob/main/README.en.md#install" data-github="/blob/main/README.en.md#install">Installation guide</a><a href="https://github.com/DJ1BA/BatteryHub/blob/main/CHANGELOG.en.md" data-github="/blob/main/CHANGELOG.en.md">Changelog since 1.0.0</a><a href="https://github.com/DJ1BA/BatteryHub/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip" data-github="/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip">1.1.7 source archive (.zip)</a></p>
+      <p>If Windows shows a warning, see <a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/DOWNLOAD-AND-SIGNING.md#english" data-github="/blob/main/docs/DOWNLOAD-AND-SIGNING.md#english">what the SmartScreen message means</a>.</p>
+    </section>
+    <section id="support" class="guide">
+      <h2>Add support for a device</h2>
+      <p>Collect the exact model, connection type, and a redacted connection report. The guide includes an example AI prompt and checks for a new driver.</p>
+      <p class="links"><a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/COMPATIBILITY.md#english" data-github="/blob/main/docs/COMPATIBILITY.md#english">Device list</a><a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/DEVICE-SUPPORT.en.md" data-github="/blob/main/docs/DEVICE-SUPPORT.en.md">Device support guide</a><a href="https://github.com/DJ1BA/BatteryHub/issues/new/choose" data-github="/issues/new/choose">Suggest a device</a></p>
+    </section>
+  </main>
+  <footer id="source" class="wrap">
+    <p>BatteryHub builds on <a href="https://github.com/ferloom/Wireless-Device-Battery-Monitor">ferloom’s Rust rewrite</a> of <a href="https://github.com/krisgfx9/Wireless-Device-Battery-Monitor">krisgfx9’s original project</a>.</p>
+    <p class="links"><a href="https://github.com/DJ1BA/BatteryHub/blob/main/LICENSE" data-github="/blob/main/LICENSE">GPL-3.0-or-later</a><a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/PERFORMANCE.en.md" data-github="/blob/main/docs/PERFORMANCE.en.md">Performance measurements</a></p>
+  </footer>
+</body>
+</html>

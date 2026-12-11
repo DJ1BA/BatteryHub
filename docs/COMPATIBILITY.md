@@ -1,0 +1,73 @@
+# Совместимость BatteryHub | BatteryHub device compatibility
+
+[Русский](#русский) · [English](#english) · [Список моделей / Model list](#драйверы--drivers)
+
+## Русский
+
+- **Проверено / Confirmed** — есть проверка на реальном устройстве для указанной функции и способа подключения. В таблице отмечено, где проверка выполнена в этой ветке, а где опубликована участниками исходного проекта.
+- **Драйвер доступен / Implemented** — поддержка заложена в драйвере 1.1.7. Для этой модели и ревизии нет отдельного подтверждения в этой ветке.
+- **Нужно подтвердить / Needs confirmation** — указан конкретный сценарий, для которого ещё нужна проверка. Статус зарядки, процент и EQ оцениваются отдельно.
+
+Сверяйте модель, ревизию, прошивку и тип подключения. Чтобы добавить результат проверки, укажите версию BatteryHub и приложите обезличенный отчёт. [Предложить устройство](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Руководство](DEVICE-SUPPORT.md)
+
+## English
+
+- **Проверено / Confirmed** means the listed feature and connection were checked on real hardware. The table identifies checks performed in this edition and reports from upstream contributors.
+- **Драйвер доступен / Implemented** means BatteryHub 1.1.7 includes a driver for the named model or family. This edition has no separate confirmation for that model and revision.
+- **Нужно подтвердить / Needs confirmation** identifies a specific scenario that still needs a hardware check. Battery percentage, charging state, and EQ are verified independently.
+
+Match the model, revision, firmware, and connection. To report a result, include your BatteryHub version and a redacted connection report. [Suggest a device](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Device support guide](DEVICE-SUPPORT.en.md)
+
+## Проверено | Confirmed
+
+| Устройство / Device | Подключение / Connection | Результат / Result |
+| --- | --- | --- |
+| ATK N9 Ultra, 1st generation | 2.4 GHz receiver `373B:1204` | Заряд и чтение/запись аппаратного 10-полосного EQ проверены в этой ветке / Battery and hardware 10-band EQ read and write checked in this edition |
+| Rapoo VT3 Max Gen2 | 2.4 GHz receiver `24AE:1417` | Заряд проверен в этой ветке / Battery reading checked in this edition |
+| Sony DualSense | Bluetooth via DSX, with the physical interface hidden | Два разных процента сверены с DSX; виртуальный дубликат исключён / Two battery levels matched DSX and the virtual duplicate was suppressed |
+| Hitscan Hyperlight X | 8K receiver `3770:0300` | Заряд подтверждён в исходном проекте / Battery reading reported by an upstream contributor |
+| SteelSeries Arctis Nova Pro Omni; Corsair Scimitar Elite SE | For the latter, Slipstream `1B1C:2B00` | Поддержка заряда проверялась участником исходного проекта / Battery support was checked by an upstream contributor |
+
+Источники сведений / Evidence. [Драйверы 1.1.7 / Tagged drivers](https://github.com/DJ1BA/BatteryHub/tree/v1.1.7/src/drivers) · [Таблица исходного проекта / Upstream device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor#supported-devices)
+
+## Нужно подтвердить | Needs confirmation
+
+| Устройство / Device | Что проверить / What to verify |
+| --- | --- |
+| ATK N9 Ultra over USB cable `373B:1203` | Видимость при зарядке, когда кабель не возвращает процент. Есть регрессионный тест; нужен повтор с гарнитурой / Visibility while charging when the cable supplies no percentage. A regression test covers it; the headset still needs a live check |
+| ATK N9 Pro receiver `373B:11CB`, cable `373B:11CA` | Чтение заряда по обоим каналам / Battery reads on both connections |
+| DualSense over USB with DSX; DualSense Edge; DualShock 4 | Реальный заряд в указанных сценариях, корректное различение физических и виртуальных устройств / Actual charge and separation of physical and virtual controllers |
+| Joy-Con L/R; Switch Pro Controller | Заряд и признак зарядки по Bluetooth / Battery percentage and charging flag over Bluetooth |
+| SteelSeries Arctis Nova 7 | Команды EQ, мониторинга и таймера есть в драйвере. Нужна проверка на устройстве; эквалайзер BatteryHub предназначен для ATK N9 Ultra / Driver code has EQ, sidetone, and timer operations. Hardware validation is needed; the BatteryHub EQ editor is for the ATK N9 Ultra |
+| Moto Buds / Buds+ / Bass | Заряд наушников и кейса, признак зарядки по BLE / Earbud and case battery levels and charging flags over BLE |
+| Logitech ASTRO A50 X; HyperX Haste 2 Wireless; ATK/VXE ZERO | Чтение соответствующих аппаратных ревизий / Battery reads on the listed hardware revisions |
+| Redragon Areson `25A7:FA4A`; Steam Controller `28DE:1305` | Новые идентификаторы приёмников / Battery reads from these receiver IDs |
+| PMO Wave 75 Pro RGB with QMK/VIA `36B0:3002` | На проверенной прошивке процент не получен. Нужны данные по конкретной ревизии / The tested firmware returned no percentage. The exact revision needs investigation |
+| JBL Go 3 and A2DP speakers | Процент зависит от наличия отдельного источника данных о батарее / A battery level depends on the device exposing a separate battery source |
+
+## Драйверы | Drivers
+
+Модели и семейства с реализацией чтения заряда в 1.1.7. Не все подключения и функции подтверждены на железе. / Models and families with a battery implementation in 1.1.7. Hardware confirmation varies by connection and feature.
+
+| Категория / Category | Устройства и семейства / Models and families |
+| --- | --- |
+| Гарнитуры / Headsets | ATK N9 Ultra and N9 Pro, ATK Mercury I and M1 |
+| Гарнитуры / Headsets | Logitech G321, G435, G533, G735, G PRO X 2, G522; ASTRO A20 X, A50 Gen 4, A50 Gen 5, A50 X |
+| Гарнитуры / Headsets | SteelSeries Arctis and Arctis Nova families, Nova Pro Wireless, Nova Pro Omni, Nova Elite, and GameBuds |
+| Гарнитуры / Headsets | Razer BlackShark V3, V3 X and V2 Pro variants, Kraken V3 Pro, Barracuda X (2022), Barracuda X Chroma, Nari |
+| Гарнитуры / Headsets | Corsair Void and Void v2, HS70 Pro, HS80 MAX, HS80 RGB, Virtuoso XT |
+| Гарнитуры / Headsets | HyperX Cloud III S, Stinger 3, Cloud II Core, Cloud III, Cloud II, Flight, Stinger Core, Alpha |
+| Гарнитуры / Headsets | ASUS ROG Pelta; Audeze Maxwell and Maxwell 2; Fractal Design Scape; Jabra headsets on Link 390; JBL Quantum 800; ROCCAT Syn Max Air; Sony INZONE H5 and PULSE 3D |
+| Мыши / Mice | Logitech Unifying, Bolt and LIGHTSPEED; supported Razer, SteelSeries Aerox, Prime and Rival; ASUS ROG/TUF and OMNI; Corsair Slipstream, Scimitar Elite SE, M65 RGB Ultra |
+| Мыши / Mice | ATK/VXE NK NANO, 8K and ZERO; Rapoo VT3 Max Gen2 and VT9 PRO; Keychron M1–M7 and Nape Pro; HyperX Pulsefire Saga Pro and Haste 2 Wireless |
+| Мыши / Mice | MCHOSE K7, L7, M7, A7, V9 Pro, G3 V2, X9 and supported GLW receivers; AULA X9 Ultra and V9; AJAZZ AJ139 V2 MC, AJ179 and 8K; AM Infinity 8K |
+| Мыши / Mice | Pulsar, Kysona, LAMZU, VGN, Red Square, Ardor, Scyrox V6 and V8, Gravastar Mercury X, IO Aurora, Dark Project ME5 Pro and Force One Phantom PRO on supported CompX receivers |
+| Мыши / Mice | Attack Shark, Delux and Inphic on supported Xenta receivers; Attack Shark R3, EWEADN GS01, AJAZZ and Akko Air 01 on supported Rongyuan receivers; EWEADN X23 Pro |
+| Мыши / Mice | Smailwolf RS6, VGN Dragonfly 3 Pro, Darmoshark M3, M3S and M3 PRO, WLMOUSE Beast X family, Ninjutso Sora V2, supported DriverCore receivers |
+| Мыши / Mice | Endgame Gear OP1w / XM2w 4k, G-Wolves HTS / HTX / HSK / Fenrir, Hitscan Hyperlight X / Hyperlight N / Hyperlight, ZOWIE DW / U2, NZXT Lift Elite, FNATIC BOLT |
+| Мыши / Mice | Redragon M913 / M915RGB-WL and supported SinoWealth receivers; DAREU EM901X, Fantech Helios Go XD5, Niceboy MW400, Machenike L7 Mix, IPI PIAO, Incott 8K and RAWM Leviathan V4 |
+| Клавиатуры / Keyboards | Supported Logitech, Razer, ASUS ROG OMNI, AULA / MCHOSE and Keychron receivers; AULA F108 Pro, AJAZZ AK820 MAX / AK35I Pro V3 / AK980 V2, DAREU EK75 Pro, MCHOSE G75 V2 / G87 V2 / K99 V3 |
+| Клавиатуры / Keyboards | Supported PMO, WOBKEY, Cidoo and EVO80 wireless receivers; VGN, VXE and ATK models using the supported Evision interface |
+| Геймпады / Controllers | Sony DualShock 4, DualSense and DualSense Edge; Nintendo Joy-Con and Switch Pro; supported Xbox or XInput controllers; Steam Controller (2026) |
+| Геймпады / Controllers | Flydigi Apex 6 / Vader 5 Pro, BEITONG KP70 / KP20, GameSir G7 Pro 8K in XInput mode |
+| Bluetooth and standard HID | Apple AirPods and supported Beats; Moto Buds / Buds+ / Bass; Bluetooth Battery Service, Fast Pair, standard HID Battery Strength; phones with available Bluetooth battery data are experimental |

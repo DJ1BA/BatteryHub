@@ -1,0 +1,58 @@
+# BatteryHub changelog
+
+[Русский](CHANGELOG.md) · English
+
+BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. The source and installer for 1.1.7 are available together in its public release.
+
+## v1.1.7 · December 11, 2026
+
+- Equalizer, headset, and automation buttons adapt to translated captions and move to another row when needed.
+- Device and equalizer tab captions stay visible in narrow windows.
+- Added caption checks for 17 languages across window widths and display scaling, plus repeatable layout benchmarks.
+
+## v1.1.6 · December 11, 2026
+
+- Kept Apply visible in the headset tab and adjusted equalizer spacing.
+- ATK N9 devices remain listed over USB when a battery percentage is unavailable on that connection.
+
+## v1.1.5 · December 11, 2026
+
+- Fixed Save and Apply preset below the scrolling equalizer.
+
+## v1.1.4 · December 11, 2026
+
+- Kept Save and the status line visible in Automation with advanced options expanded.
+
+## v1.1.3 · December 11, 2026
+
+- Narrowed the default window. The device heading becomes a selector in the compact layout.
+- Fit the equalizer and basic automation options in the default window. Advanced options remain scrollable.
+
+## v1.1.2 · December 11, 2026
+
+- Hover over a shortened device name to see the full name.
+- Navigation width adapts to the display language. Forms are more compact, and button width follows caption length.
+
+## v1.1.1 · December 11, 2026
+
+- Removed outlines from buttons, tabs, navigation, and switches. Keyboard focus is indicated by an inset marker.
+
+## v1.1.0 · December 11, 2026
+
+- Kept the selected device across battery, history, sound, diagnostics, and preferences.
+- Diagnostics shows the latest reading and suggests a next step. Compatible controllers have a DSX launch action.
+- Moved headset rules to Automation and added matching light and dark blue themes.
+- Transitions respect the Windows animation setting, reuse layout and drawing buffers, and stop their timer at rest.
+
+## v1.0.1 · December 11, 2026
+
+- Separated diagnostics, support, and advanced tools into tabs.
+- Forms resize with the window and long action captions wrap.
+- Report fields retain native editing, keyboard focus, and wheel scrolling.
+
+## v1.0.0 · December 7, 2026
+
+- Moved device details, history, diagnostics, and the ATK N9 Ultra equalizer into the BatteryHub window.
+- Fixed a crash when using the mouse in the equalizer. Presets, game rules, and headset settings share an editor.
+- Added quick actions and a device management submenu, DSX for controllers, and pointer speed and primary button settings for mice.
+- Removed repeated branding below the title bar and aligned button captions.

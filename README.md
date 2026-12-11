@@ -1,17 +1,19 @@
 # BatteryHub для Windows
 
+Русский · [English](README.en.md)
+
 BatteryHub показывает заряд беспроводных устройств на панели задач Windows. Поддерживаемые устройства могут передавать заряд по Bluetooth, через USB-приёмник 2,4 ГГц или по кабелю. Возможности зависят от модели и способа подключения.
 
-**[Скачать для Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Сайт](https://dj1ba.github.io/BatteryHub/) · [Добавить устройство](docs/DEVICE-SUPPORT.md)
+**[Скачать для Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Исходники 1.1.7](https://github.com/DJ1BA/BatteryHub/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip) · [Сайт](https://dj1ba.github.io/BatteryHub/) · [Совместимость](docs/COMPATIBILITY.md#русский)
 
 ## Установка
 
-1. Откройте [последний релиз](https://github.com/DJ1BA/BatteryHub/releases/latest) и скачайте **BatteryHub-Taskbar-Setup** из раздела **Assets**. **Source code** — архив исходников.
+1. Откройте [последний релиз](https://github.com/DJ1BA/BatteryHub/releases/latest) и скачайте **BatteryHub-Taskbar-Setup** из раздела **Assets**. В релизе 1.1.7 рядом лежит **BatteryHub-Source-v1.1.7.zip** с исходниками этой сборки.
 2. При желании сверьте хеш файла с **SHA256SUMS.txt** из того же релиза. В PowerShell выполните `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.1.7.exe -Algorithm SHA256`.
 3. Запустите установщик. BatteryHub устанавливается для текущего пользователя и не требует прав администратора. Установщик можно запустить поверх предыдущей установки этой редакции.
 4. Подключите устройство и откройте BatteryHub с панели задач. Для ручного поиска откройте **Справка → Поиск устройств**. Удаление доступно через **Параметры Windows → Приложения → Установленные приложения**.
 
-Сборка предназначена для Windows 10 и 11 на x64. В 1.1.7 обновление выполняется вручную через **Releases**.
+Сборка предназначена для Windows 10 и 11 на x64. В 1.1.7 обновление выполняется вручную через **Releases**. Установщик 1.1.7 не подписан Authenticode. См. [что означает предупреждение Microsoft Defender SmartScreen](docs/DOWNLOAD-AND-SIGNING.md#русский).
 
 ## Где что находится
 

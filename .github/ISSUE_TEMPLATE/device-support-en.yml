@@ -1,0 +1,34 @@
+name: Device support
+description: Request support for a model or connection type
+title: "[Device] "
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Exact model
+      placeholder: Manufacturer, model, and revision if known
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection type
+      options:
+        - 2.4 GHz USB receiver
+        - Bluetooth
+        - USB cable
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What does BatteryHub show?
+      description: Include your BatteryHub version and what you see after connecting. If you have a known battery reading, share where you see it.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Device identifiers and diagnostics
+      description: Add the VID and PID or an excerpt from the connection report. Remove serial numbers, Bluetooth addresses, and unique device paths. [How to collect this information](https://github.com/DJ1BA/BatteryHub/blob/main/docs/DEVICE-SUPPORT.en.md)
