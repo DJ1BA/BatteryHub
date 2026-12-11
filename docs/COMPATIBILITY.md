@@ -1,14 +1,6 @@
 # Совместимость BatteryHub | BatteryHub device compatibility
 
-[Русский](#русский) · [English](#english) · [Список моделей / Model list](#драйверы--drivers)
-
-## Русский
-
-- **Проверено / Confirmed** — есть проверка на реальном устройстве для указанной функции и способа подключения. В таблице отмечено, где проверка выполнена в этой ветке, а где опубликована участниками исходного проекта.
-- **Драйвер доступен / Implemented** — поддержка заложена в драйвере 1.1.7. Для этой модели и ревизии нет отдельного подтверждения в этой ветке.
-- **Нужно подтвердить / Needs confirmation** — указан конкретный сценарий, для которого ещё нужна проверка. Статус зарядки, процент и EQ оцениваются отдельно.
-
-Сверяйте модель, ревизию, прошивку и тип подключения. Чтобы добавить результат проверки, укажите версию BatteryHub и приложите обезличенный отчёт. [Предложить устройство](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Руководство](DEVICE-SUPPORT.md)
+[English](#english) · [Русский](#русский) · [Список моделей / Model list](#драйверы--drivers)
 
 ## English
 
@@ -17,6 +9,14 @@
 - **Нужно подтвердить / Needs confirmation** identifies a specific scenario that still needs a hardware check. Battery percentage, charging state, and EQ are verified independently.
 
 Match the model, revision, firmware, and connection. To report a result, include your BatteryHub version and a redacted connection report. [Suggest a device](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Device support guide](DEVICE-SUPPORT.en.md)
+
+## Русский
+
+- **Проверено / Confirmed** — есть проверка на реальном устройстве для указанной функции и способа подключения. В таблице отмечено, где проверка выполнена в этой ветке, а где опубликована участниками исходного проекта.
+- **Драйвер доступен / Implemented** — поддержка заложена в драйвере 1.1.7. Для этой модели и ревизии нет отдельного подтверждения в этой ветке.
+- **Нужно подтвердить / Needs confirmation** — указан конкретный сценарий, для которого ещё нужна проверка. Статус зарядки, процент и EQ оцениваются отдельно.
+
+Сверяйте модель, ревизию, прошивку и тип подключения. Чтобы добавить результат проверки, укажите версию BatteryHub и приложите обезличенный отчёт. [Предложить устройство](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Руководство](DEVICE-SUPPORT.md)
 
 ## Проверено | Confirmed
 

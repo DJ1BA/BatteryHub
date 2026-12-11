@@ -1,43 +1,43 @@
-# BatteryHub для Windows
+# BatteryHub for Windows
 
-Русский · [English](README.en.md)
+English · [Русский](README.ru.md)
 
-BatteryHub показывает заряд беспроводных устройств на панели задач Windows. Поддерживаемые устройства могут передавать заряд по Bluetooth, через USB-приёмник 2,4 ГГц или по кабелю. Возможности зависят от модели и способа подключения.
+BatteryHub shows battery levels for wireless devices on the Windows taskbar. Supported devices can report battery levels over Bluetooth, a 2.4 GHz USB receiver, or a cable. Available features depend on the model and connection.
 
-**[Скачать для Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Исходники 1.1.7](https://github.com/DJ1BA/BatteryHub/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip) · [Сайт](https://dj1ba.github.io/BatteryHub/) · [Совместимость](docs/COMPATIBILITY.md#русский)
+**[Download for Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [1.1.7 source archive](https://github.com/DJ1BA/BatteryHub/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip) · [Website](https://dj1ba.github.io/BatteryHub/) · [Device compatibility](docs/COMPATIBILITY.md#english)
 
-## Установка
+## Install
 
-1. Откройте [последний релиз](https://github.com/DJ1BA/BatteryHub/releases/latest) и скачайте **BatteryHub-Taskbar-Setup** из раздела **Assets**. В релизе 1.1.7 рядом лежит **BatteryHub-Source-v1.1.7.zip** с исходниками этой сборки.
-2. При желании сверьте хеш файла с **SHA256SUMS.txt** из того же релиза. В PowerShell выполните `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.1.7.exe -Algorithm SHA256`.
-3. Запустите установщик. BatteryHub устанавливается для текущего пользователя и не требует прав администратора. Установщик можно запустить поверх предыдущей установки этой редакции.
-4. Подключите устройство и откройте BatteryHub с панели задач. Для ручного поиска откройте **Справка → Поиск устройств**. Удаление доступно через **Параметры Windows → Приложения → Установленные приложения**.
+1. Download **BatteryHub-Taskbar-Setup** from **Assets** in the [latest release](https://github.com/DJ1BA/BatteryHub/releases/latest). Release 1.1.7 also includes **BatteryHub-Source-v1.1.7.zip**, the source archive for that build.
+2. To verify the installer, run `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.1.7.exe -Algorithm SHA256` in PowerShell and compare the result with **SHA256SUMS.txt** from the release.
+3. Run the installer. BatteryHub installs for the current Windows user. Administrator rights are unnecessary. You can run the installer over an earlier installation of this edition.
+4. Connect your device and open BatteryHub from the taskbar. Use **Help → Search devices** to scan manually. To uninstall, use **Windows Settings → Apps → Installed apps**.
 
-Сборка предназначена для Windows 10 и 11 на x64. В 1.1.7 обновление выполняется вручную через **Releases**. Установщик 1.1.7 не подписан Authenticode. См. [что означает предупреждение Microsoft Defender SmartScreen](docs/DOWNLOAD-AND-SIGNING.md#русский).
+The build is for Windows 10 and 11 on x64. Install updates manually from **Releases**. The 1.1.7 installer is unsigned. See [what a Microsoft Defender SmartScreen warning means](docs/DOWNLOAD-AND-SIGNING.md#english).
 
-## Где что находится
+## Where to find things
 
-| Задача | Путь |
+| Task | Where to go |
 | --- | --- |
-| Заряд, история и параметры конкретного устройства | **Устройства → нужное устройство** |
-| Устройство пропало или заряд не определяется | **Устройства → Диагностика** или **Справка → Отчёт о подключении** |
-| Эквалайзер и параметры ATK N9 Ultra | **Устройства → ATK N9 Ultra → Звук**, при подключении по совместимому приёмнику |
-| Переключение пресетов для игр | **Автоматизация** |
-| Запуск DSX для DualSense | Действие **DSX** в меню контроллера. DSX устанавливается отдельно через Steam |
-| Привязка виджета, тема, язык и автозапуск | **Настройки** |
+| Battery level, history, and preferences | **Devices → Select a device** |
+| A device is missing or its battery level is unavailable | **Devices → Diagnostics** or **Help → Connection report** |
+| ATK N9 Ultra equalizer and headset controls | **Devices → ATK N9 Ultra → Sound** with a compatible receiver |
+| Switch presets for games | **Automation** |
+| Open DSX for DualSense | Use **DSX** in the controller menu. Install DSX separately from Steam |
+| Widget positioning, theme, language, and startup | **Settings** |
 
-Для неподдерживаемой модели полезны точное название, способ подключения и обезличенный отчёт. См. [как добавить устройство, в том числе с помощью ИИ](docs/DEVICE-SUPPORT.md), [историю версий с 1.0.0](CHANGELOG.md) и [замеры производительности](docs/PERFORMANCE.md).
+For an unsupported device, collect the exact model, how it connects, and a redacted connection report. See the [device support guide, including an AI prompt](docs/DEVICE-SUPPORT.en.md), [changelog since 1.0.0](CHANGELOG.en.md), and [performance measurements](docs/PERFORMANCE.en.md).
 
 <details>
-<summary>Посмотреть эквалайзер ATK N9 Ultra</summary>
+<summary>Preview the ATK N9 Ultra equalizer</summary>
 
-<img src="site/equalizer.png" alt="Десятиполосный эквалайзер ATK N9 Ultra в BatteryHub" width="520">
+<img src="site/equalizer.png" alt="The ten-band ATK N9 Ultra equalizer in BatteryHub" width="520">
 
 </details>
 
-## Сборка
+## Build from source
 
-Установите Rust 1.99 или новее с целевой платформой `x86_64-pc-windows-msvc`, а также Visual Studio Build Tools с компонентами C++ и Windows SDK. В PowerShell из корня проекта выполните:
+Install Rust 1.99 or later with the `x86_64-pc-windows-msvc` target, plus Visual Studio Build Tools with the C++ components and Windows SDK. Run these commands in PowerShell from the repository root.
 
 ```powershell
 $env:BH_LOCAL_BUILD = '1'
@@ -47,10 +47,18 @@ $env:BH_PAYLOAD_DIR = (Resolve-Path .\target\release).Path
 cargo build --release --locked --manifest-path installer/Cargo.toml --bin BatteryHub-Taskbar-Setup
 ```
 
-Приложение появится в `target/release`, установщик — в `installer/target/release`. Запускайте команды из обычной пользовательской сессии Windows. Часть тестов использует локальный UDP и временные ключи реестра.
+Find the application in `target/release` and the installer in `installer/target/release`. Run the tests from a regular Windows user session. Some tests use local UDP and temporary Windows Registry keys.
 
-## Происхождение и лицензия
+## Credits and license
 
-BatteryHub использует [Rust-рекод Wireless Device Battery Monitor от ferloom](https://github.com/ferloom/Wireless-Device-Battery-Monitor). Он основан на [оригинальном проекте на C++ от krisgfx9](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). Поддержка многих устройств и часть кода чтения протоколов унаследованы из этих проектов. Эта редакция BatteryHub развивает собственный интерфейс, эквалайзер и автоматизацию.
+BatteryHub builds on [ferloom’s Rust rewrite of Wireless Device Battery Monitor](https://github.com/ferloom/Wireless-Device-Battery-Monitor), which is based on [krisgfx9’s original C++ project](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor). This edition inherits much of its device support and protocol code from those projects and has its own interface, equalizer, and automation features.
 
-Код распространяется по [GPL-3.0-or-later](LICENSE). Исходник скачиваемой сборки доступен по тегу GitHub соответствующего релиза.
+The source is available under [GPL-3.0-or-later](LICENSE). The source for each downloadable build is available under its release tag.
+
+## Русский
+
+BatteryHub показывает заряд беспроводных устройств на панели задач Windows. Доступны история заряда, диагностика подключения и автоматизация пресетов ATK N9 Ultra.
+
+### Установка
+
+[Установка и сборка на русском](README.ru.md#установка) · [Сайт на русском](https://dj1ba.github.io/BatteryHub/ru/)

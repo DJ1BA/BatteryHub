@@ -11,7 +11,7 @@
 
 ## Use AI to work on a patch
 
-1. Fork the repo and build the unmodified project with the [build instructions](../README.en.md#build-from-source). Have the assistant examine `src/drivers/mod.rs`, `src/drivers/drivercore.rs`, and the nearest driver that uses the same protocol. For USB HID see `src/hid.rs` and `src/discover.rs`. For Bluetooth start with `src/ble.rs` and `src/drivers/bluetooth.rs`.
+1. Fork the repo and build the unmodified project with the [build instructions](../README.md#build-from-source). Have the assistant examine `src/drivers/mod.rs`, `src/drivers/drivercore.rs`, and the nearest driver that uses the same protocol. For USB HID see `src/hid.rs` and `src/discover.rs`. For Bluetooth start with `src/ble.rs` and `src/drivers/bluetooth.rs`.
 2. Check if an exact device identifier can be added to an existing driver. If the protocol is different, supply its documentation or small, redacted read-only responses with known battery levels. Verify the match independently. Sharing a vendor ID or brand does not establish protocol compatibility.
 3. Add parser tests covering valid readings, short packets, a different report ID, an unknown battery level, and the charging state if the protocol supplies it. Distinguish an unavailable reading from `0%` and limit the driver to the supported interface.
 4. Review the patch, run `cargo test --locked --lib --bins`, and test with the physical device if possible. Check that sleep and disconnection complete cleanly without frequent retries, hangs, or the new driver taking over other devices.
