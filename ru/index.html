@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="BatteryHub показывает заряд беспроводных устройств на панели задач Windows. Скачайте приложение и узнайте, как добавить своё устройство.">
+  <title>BatteryHub — заряд устройств на панели задач Windows</title>
+  <link rel="alternate" hreflang="en" href="https://dj1ba.github.io/BatteryHub/">
+  <link rel="alternate" hreflang="ru" href="https://dj1ba.github.io/BatteryHub/ru/">
+  <link rel="icon" href="../batteryhub.png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../links.js" defer></script>
+</head>
+<body>
+  <header class="top wrap">
+    <a class="brand" href="#home"><img src="../batteryhub.png" alt="" width="30" height="30">BatteryHub</a>
+    <nav aria-label="Разделы страницы">
+      <a href="#start">Установка</a>
+      <a href="#support">Поддержка устройств</a>
+      <a href="#source" data-github="">GitHub</a>
+      <a class="language" href="../" lang="en" hreflang="en">English</a>
+    </nav>
+  </header>
+  <main id="home" class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div>
+        <h1 id="hero-title">Заряд устройств на панели задач</h1>
+        <p>Проверяйте заряд мыши, гарнитуры и контроллера с панели задач Windows. Откройте BatteryHub, чтобы посмотреть историю и диагностировать подключение.</p>
+        <div class="actions">
+          <a class="button primary" href="#start" data-github="/releases/latest">Скачать для Windows</a>
+          <a class="button secondary" href="#source" data-github="">Исходный код</a>
+        </div>
+        <small>Windows 10 и 11 · x64 · GPL-3.0-or-later</small>
+      </div>
+      <figure>
+        <img src="../equalizer.png" alt="Десятиполосный эквалайзер ATK N9 Ultra в BatteryHub, с закреплёнными кнопками действий" width="580" height="493" fetchpriority="high">
+        <figcaption>Эквалайзер ATK N9 Ultra в окне BatteryHub</figcaption>
+      </figure>
+    </section>
+    <section class="cards" aria-label="Возможности">
+      <article><h2>Заряд и история</h2><p>Проверяйте последнее измерение, смотрите историю и задавайте пороги уведомлений для каждого устройства.</p></article>
+      <article><h2>Диагностика подключения</h2><p>Узнайте, по какому каналу найдено устройство, когда BatteryHub получил заряд и что можно проверить дальше.</p></article>
+      <article><h2>Звук и автоматизация</h2><p>Для ATK N9 Ultra доступны аппаратный эквалайзер и правила переключения пресетов при запуске игр.</p></article>
+    </section>
+    <section id="start" class="guide">
+      <h2>Как установить</h2>
+      <ol>
+        <li>В <a href="#source" data-github="/releases/latest">последнем релизе</a> выберите установщик <strong>BatteryHub-Taskbar-Setup</strong> в разделе Assets.</li>
+        <li>Запустите установщик и откройте BatteryHub с панели задач.</li>
+        <li>Подключите устройство. Если его нет в списке, откройте <strong>Справка → Поиск устройств</strong>, затем проверьте отчёт о подключении.</li>
+      </ol>
+      <p class="links"><a href="#source" data-github="/blob/main/README.ru.md#установка">Руководство по установке</a><a href="#source" data-github="/blob/main/CHANGELOG.md">История с 1.0.0</a><a href="https://github.com/DJ1BA/BatteryHub/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip" data-github="/releases/download/v1.1.7/BatteryHub-Source-v1.1.7.zip">Исходники 1.1.7 (.zip)</a></p>
+      <p>Если Windows показывает предупреждение, проверьте <a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/DOWNLOAD-AND-SIGNING.md#русский" data-github="/blob/main/docs/DOWNLOAD-AND-SIGNING.md#русский">что означает сообщение SmartScreen</a>.</p>
+    </section>
+    <section id="support" class="guide">
+      <h2>Как добавить своё устройство</h2>
+      <p>Соберите точную модель, способ подключения и обезличенный отчёт. В руководстве есть порядок проверки, пример запроса к ИИ и список тестов для драйвера.</p>
+      <p class="links"><a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/COMPATIBILITY.md#русский" data-github="/blob/main/docs/COMPATIBILITY.md#русский">Список устройств</a><a href="https://github.com/DJ1BA/BatteryHub/blob/main/docs/DEVICE-SUPPORT.md" data-github="/blob/main/docs/DEVICE-SUPPORT.md">Руководство по поддержке гаджетов</a><a href="https://github.com/DJ1BA/BatteryHub/issues/new/choose" data-github="/issues/new/choose">Сообщить о модели</a></p>
+    </section>
+  </main>
+  <footer id="source" class="wrap">
+    <p>BatteryHub использует <a href="https://github.com/ferloom/Wireless-Device-Battery-Monitor">Rust-рекод ferloom</a>, основанный на <a href="https://github.com/krisgfx9/Wireless-Device-Battery-Monitor">оригинальном проекте krisgfx9</a>.</p>
+    <p class="links"><a href="#home" data-github="/blob/main/LICENSE">GPL-3.0-or-later</a><a href="#home" data-github="/blob/main/docs/PERFORMANCE.md">Замеры производительности</a></p>
+  </footer>
+</body>
+</html>
