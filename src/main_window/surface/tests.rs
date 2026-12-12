@@ -76,6 +76,8 @@ fn workspace_button_labels_fit_every_bundled_language() {
                 state.section = section;
                 check(&state, "sidebar");
             }
+            state.charge_rule_tab = true;
+            check(&state, "charging rule");
             state.section = SEC_OVERVIEW;
             for device in state.devices.clone() {
                 for tab in [device_page::Tab::Charge, device_page::Tab::History, device_page::Tab::Sound, device_page::Tab::Diagnostics, device_page::Tab::Parameters] {
@@ -92,6 +94,21 @@ fn workspace_button_labels_fit_every_bundled_language() {
     crate::i18n::set_language(&saved);
     failures.dedup();
     assert!(failures.is_empty(), "Clipped workspace captions:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn charge_rule_keeps_both_timers_and_device_selection_in_the_workspace() {
+    let mut state = sample();
+    state.section = SEC_RULES;
+    state.charge_rule_tab = true;
+    state.disabled.insert(IDC_CHARGE_RULE_ENABLED);
+    state.text.insert(IDC_CHARGE_RULE_HIBERNATE_NOTE, "Hibernation is off or unavailable in Windows. The timer is saved for when it is available.".into());
+    let layout = build_layout(&state, 620, 386);
+    for id in [TAB_PRESET_RULES, TAB_CHARGE_RULE, IDC_CHARGE_RULE_DEVICE, IDC_CHARGE_RULE_SLEEP, IDC_CHARGE_RULE_HIBERNATE] {
+        assert!(layout.controls().any(|(action, bounds, _)| action == Action::Command(id) && bounds.right() <= 620));
+    }
+    assert!(!layout.controls().any(|(action, _, _)| action == Action::Command(IDC_CHARGE_RULE_ENABLED)));
+    assert!(layout.page.iter().any(|row| row.title.starts_with("Hibernation is off")));
 }
 
 #[test]

@@ -35,6 +35,8 @@ struct State {
     running: bool,
     level: Option<i32>,
     charging: bool,
+    charge_received: Option<Instant>,
+    charge_delivered: Option<Instant>,
     last_query: Option<Instant>,
     last_reply: Option<Instant>,
     /// A query was sent and nothing came back: headset off.
@@ -115,7 +117,10 @@ fn listener(c: HidColl) {
                         s.last_reply = Some(Instant::now());
                         s.silent = false;
                     }),
-                    Some(Report::Charging(on)) => with(pid, |s| s.charging = on),
+                    Some(Report::Charging(on)) => with(pid, |s| {
+                        s.charging = on;
+                        s.charge_received = Some(Instant::now());
+                    }),
                     None => {}
                 }
             }
@@ -142,6 +147,7 @@ fn listener(c: HidColl) {
 }
 
 pub fn poll(ctx: &mut PollContext) {
+    let started_at = Instant::now();
     for (vid, pid) in ctx.products(VID) {
         if pid != DONGLE && pid != CABLE {
             continue;
@@ -158,7 +164,11 @@ pub fn poll(ctx: &mut PollContext) {
                 crate::util::sleep_ms(100);
             }
         }
-        let (level, charging, silent) = with(pid, |s| (s.level, s.charging, s.silent));
+        let (level, charging, silent, charge_received, charge_cached) = with(pid, |s| {
+            let cached = s.charge_received == s.charge_delivered || (ctx.fresh_power && s.charge_received.is_none_or(|at| at < started_at));
+            s.charge_delivered = s.charge_received;
+            (s.level, s.charging, s.silent, s.charge_received.is_some(), cached)
+        });
         let mut st = DeviceStatus {
             key: format!("razer:{}", hex4(pid)),
             name: "Razer BlackShark V3".into(),
@@ -188,6 +198,8 @@ pub fn poll(ctx: &mut PollContext) {
                 st.percent = n;
                 // On the cable it charges from USB; the charging report is not always sent.
                 st.charging = charging || pid == CABLE;
+                st.charge_reported = charge_received && (pid != CABLE || charging);
+                st.charge_cached = charge_cached;
             }
             _ => st.connected = false,
         }

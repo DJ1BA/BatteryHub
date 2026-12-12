@@ -111,7 +111,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match found {
-            Some((level, charging)) => DeviceStatus { percent: level, charging: charging || cable, ..base },
+            Some((level, charging)) => DeviceStatus { charge_reported: true, percent: level, charging: charging || cable, ..base },
             None if cable => continue,
             None => DeviceStatus { connected: false, ..base },
         };

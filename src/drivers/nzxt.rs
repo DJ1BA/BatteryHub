@@ -87,6 +87,7 @@ fn poll_with(ctx: &mut PollContext, mut read: impl FnMut(&HidColl) -> Option<(i3
         percent,
         millivolts,
         charging,
+        charge_reported: true,
         ..Default::default()
     });
 }

@@ -106,6 +106,7 @@ fn poll_all(ctx: &mut PollContext, quick: bool) {
             grace_sec: 1800,
             percent: level,
             charging,
+            charge_reported: true,
             ..Default::default()
         },
         VID,

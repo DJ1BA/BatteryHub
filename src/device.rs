@@ -120,6 +120,11 @@ pub struct DeviceStatus {
     /// Level of the spare battery in the device's charging dock; None = no dock, or it is empty.
     pub dock_percent: Option<i32>,
     pub charging: bool,
+    /// The charging/full flags came from a device power report, including explicit "on battery".
+    /// Percentage-only and inferred readings leave this false.
+    pub charge_reported: bool,
+    /// The driver deliberately reused its last power report without requesting another one.
+    pub charge_cached: bool,
     /// On power and fully charged.
     pub full: bool,
     pub asleep: bool,
@@ -155,6 +160,8 @@ impl Default for DeviceStatus {
             level_text: String::new(),
             dock_percent: None,
             charging: false,
+            charge_reported: false,
+            charge_cached: false,
             full: false,
             asleep: false,
             connected: true,
@@ -279,6 +286,8 @@ pub struct PollContext {
     /// A quick read of selected receivers only: the DSX status fallback needs the full picture
     /// (which physical controllers were read directly) and runs on full reads only.
     pub quick: bool,
+    /// A resume check needs a new report even from drivers that normally reuse recent readings.
+    pub fresh_power: bool,
 }
 
 impl PollContext {
@@ -526,7 +535,11 @@ pub fn poll_all_devices() -> Vec<DeviceStatus> {
 /// Queries every supported device. `rescan` = enumerate the HID devices again; otherwise the list
 /// from the last enumeration is reused (only the battery levels are read).
 pub fn poll_devices(rescan: bool) -> Vec<DeviceStatus> {
-    in_mta(|| poll_with(hid_collections(rescan)))
+    in_mta(|| poll_with(hid_collections(rescan), false))
+}
+
+pub fn poll_devices_after_resume() -> Vec<DeviceStatus> {
+    in_mta(|| poll_with(hid_collections(true), true))
 }
 
 /// Reads only the AirPods / Beats (their broadcasts): the quick read uses it so taking a bud out
@@ -565,9 +578,9 @@ fn in_mta(f: impl FnOnce() -> Vec<DeviceStatus>) -> Vec<DeviceStatus> {
     out
 }
 
-fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
+fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     let colls: Vec<HidColl> = colls.into_iter().filter(|c| !NEVER_TOUCH.contains(&(c.vid, c.pid))).collect();
-    let mut ctx = PollContext { colls, ..Default::default() };
+    let mut ctx = PollContext { colls, fresh_power, ..Default::default() };
     let ignored = ignored_devices();
     if !ignored.is_empty() {
         ctx.colls.retain(|c| !ignored.contains(&(c.vid, c.pid)));

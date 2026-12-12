@@ -96,7 +96,7 @@ pub fn poll(ctx: &mut PollContext) {
         ..Default::default()
     };
     let s = match colls.iter().find_map(query) {
-        Some(Answer::Battery { level, charging, full, mv }) => DeviceStatus { percent: level.unwrap_or(-1), charging, full, millivolts: mv, ..base },
+        Some(Answer::Battery { level, charging, full, mv }) => DeviceStatus { charge_reported: true, percent: level.unwrap_or(-1), charging, full, millivolts: mv, ..base },
         _ => DeviceStatus { connected: false, ..base },
     };
     ctx.add(s, VID, PID);

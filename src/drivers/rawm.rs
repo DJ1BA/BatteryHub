@@ -57,20 +57,21 @@ fn json_str(s: &str, key: &str) -> Option<String> {
     Some(s[at..at + end].to_string())
 }
 
-/// What the mouse sent so far: Some((level, charging, name)).
-pub fn decode(stream: &[u8]) -> Option<(i32, bool, Option<String>)> {
+/// What the mouse sent so far: Some((level, charging if present, name)).
+pub fn decode(stream: &[u8]) -> Option<(i32, Option<bool>, Option<String>)> {
     let s = String::from_utf8_lossy(stream);
     if let Some(level) = json_num(&s, "battery").filter(|l| (0..=100).contains(l)) {
-        return Some((level, json_num(&s, "chr").is_some_and(|c| c != 0), json_str(&s, "dn")));
+        let charging = json_num(&s, "chr").filter(|c| matches!(c, 0 | 1)).map(|c| c == 1);
+        return Some((level, charging, json_str(&s, "dn")));
     }
     stream
         .windows(9)
         .rev()
         .find(|w| w[..7] == [0xFF, 0xFF, 0xFF, 0xFF, 0x0B, 0x05, 0x17] && w[7] <= 100)
-        .map(|w| (w[7] as i32, w[8] == 1, None))
+        .map(|w| (w[7] as i32, (w[8] <= 1).then_some(w[8] == 1), None))
 }
 
-fn read(c: &HidColl) -> Option<(i32, bool, Option<String>)> {
+fn read(c: &HidColl) -> Option<(i32, Option<bool>, Option<String>)> {
     let d = HidDev::open(c)?;
     d.flush();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as u32).unwrap_or(0);
@@ -79,14 +80,16 @@ fn read(c: &HidColl) -> Option<(i32, bool, Option<String>)> {
     }
     let mut stream = Vec::new();
     let end = Deadline::in_ms(REPLY_MS);
+    let mut reading = None;
     while !end.passed() {
         let Some(r) = d.read(end.left_ms()) else { continue };
         stream.extend_from_slice(from_mouse(&r));
-        if let Some(v) = decode(&stream) {
-            return Some(v);
+        reading = decode(&stream);
+        if reading.as_ref().is_some_and(|(_, charge, _)| charge.is_some()) {
+            break;
         }
     }
-    None
+    reading
 }
 
 pub fn poll(ctx: &mut PollContext) {
@@ -107,7 +110,8 @@ pub fn poll(ctx: &mut PollContext) {
     let s = match read(first) {
         Some((level, charging, name)) => DeviceStatus {
             percent: level,
-            charging,
+            charging: charging.unwrap_or(false),
+            charge_reported: charging.is_some(),
             name: name.filter(|n| !n.is_empty()).map(|n| format!("RAWM {n}")).unwrap_or(base.name.clone()),
             ..base
         },
@@ -145,7 +149,7 @@ mod tests {
             if i < 2 {
                 assert_eq!(got, None);
             } else {
-                assert_eq!(got, Some((92, false, Some("LEVIATHAN V4".into()))));
+                assert_eq!(got, Some((92, Some(false), Some("LEVIATHAN V4".into()))));
             }
         }
     }
@@ -153,7 +157,7 @@ mod tests {
     #[test]
     fn level_event_and_receiver_reports() {
         let ev = hex("c0 89 ff ff ff ff 0b 05 17 5c 01 00 00 00 00 00 00 0c 00 00");
-        assert_eq!(decode(from_mouse(&ev)), Some((92, true, None)));
+        assert_eq!(decode(from_mouse(&ev)), Some((92, Some(true), None)));
         // receiver's own info (no C0) and the C0 52 status report carry nothing from the mouse
         assert!(from_mouse(&hex("bf ff ff ff ff 02 a1 7b 22 72 22")).is_empty());
         assert!(from_mouse(&hex("c0 52 00 0c 00 00")).is_empty());

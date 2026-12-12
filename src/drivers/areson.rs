@@ -84,7 +84,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match query(cmd, input) {
-            Some((percent, charging)) => DeviceStatus { percent, charging, ..base },
+            Some((percent, charging)) => DeviceStatus { charge_reported: true, percent, charging, ..base },
             None => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, VID, pid);

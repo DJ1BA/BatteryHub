@@ -87,18 +87,18 @@ fn query(d: &HidDev, cmd: u8) -> Option<u8> {
 struct Last {
     at: Instant,
     /// None: no reply (headset off).
-    reading: Option<(i32, bool)>,
+    reading: Option<(i32, Option<u8>)>,
 }
 
 static LAST: Mutex<[Option<Last>; 2]> = Mutex::new([None, None]);
 
-fn read(c: &HidColl) -> Option<Option<(i32, bool)>> {
+fn read(c: &HidColl) -> Option<Option<(i32, Option<u8>)>> {
     let d = HidDev::open(c)?;
     let Some(level) = query(&d, CMD_BATTERY) else { return Some(None) };
     if level > 100 {
         return Some(None);
     }
-    let charging = query(&d, CMD_CHARGING).is_some_and(|v| v != 0);
+    let charging = query(&d, CMD_CHARGING);
     Some(Some((level as i32, charging)))
 }
 
@@ -120,12 +120,13 @@ fn poll_dongle(ctx: &mut PollContext, n: usize, pid: u16, name: &str) {
     let cached = LAST.lock().unwrap_or_else(|e| e.into_inner())[n];
     let fresh = cached.filter(|l| {
         let every = match l.reading {
-            Some((_, true)) => QUERY_EVERY_CHARGING,
+            Some((_, Some(value))) if value != 0 => QUERY_EVERY_CHARGING,
             Some(_) => QUERY_EVERY,
             None => OFF_QUERY_EVERY,
         };
         l.at.elapsed() < every
     });
+    let fresh = fresh.filter(|_| !ctx.fresh_power);
     let reading = match fresh {
         Some(l) => l.reading,
         None => {
@@ -144,7 +145,9 @@ fn poll_dongle(ctx: &mut PollContext, n: usize, pid: u16, name: &str) {
         ..Default::default()
     };
     let s = match reading {
-        Some((level, charging)) => DeviceStatus { percent: level, charging, ..base },
+        Some((level, charging)) => DeviceStatus {
+            percent: level, charging: charging.is_some_and(|v| v != 0), charge_reported: charging.is_some(), charge_cached: fresh.is_some(), ..base
+        },
         None => DeviceStatus { connected: false, ..base },
     };
     ctx.add(s, VID, pid);

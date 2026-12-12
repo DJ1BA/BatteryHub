@@ -99,7 +99,7 @@ pub fn poll(ctx: &mut PollContext) {
     });
     let Some(first) = colls.first() else { return };
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let ask = st.asked.is_none_or(|t| t.elapsed() >= ASK_EVERY);
+    let ask = ctx.fresh_power || st.asked.is_none_or(|t| t.elapsed() >= ASK_EVERY);
     let mut fresh = None;
     if ask {
         st.asked = Some(Instant::now());
@@ -120,7 +120,11 @@ pub fn poll(ctx: &mut PollContext) {
         ..Default::default()
     };
     // Asked now and no answer: keyboard off, asleep or busy (the app keeps the last level dimmed).
-    let s = if ask && fresh.is_none() { DeviceStatus { connected: false, ..base } } else { DeviceStatus { percent: level, charging, ..base } };
+    let s = if ask && fresh.is_none() {
+        DeviceStatus { connected: false, ..base }
+    } else {
+        DeviceStatus { percent: level, charging, charge_reported: true, charge_cached: fresh.is_none(), ..base }
+    };
     ctx.add(s, VID, PID);
 }
 

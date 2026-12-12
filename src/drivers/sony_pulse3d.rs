@@ -121,6 +121,8 @@ fn poll_all(ctx: &mut PollContext, first_listen: bool) {
         connected: status.connected,
         percent: status.level.unwrap_or(-1),
         charging: status.charging,
+        charge_reported: known.is_some() || fresh.is_some(),
+        charge_cached: fresh.is_none(),
         ..Default::default()
     };
     ctx.add(s, VID, PID);

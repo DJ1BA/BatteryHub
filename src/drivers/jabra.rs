@@ -149,7 +149,7 @@ pub fn poll(ctx: &mut PollContext) {
                     names.insert(pid, n);
                 }
                 let name = names.get(&pid).cloned().unwrap_or_else(|| "Jabra headset".into());
-                DeviceStatus { name, percent: level, charging, ..base }
+                DeviceStatus { charge_reported: true, name, percent: level, charging, ..base }
             }
             _ => {
                 let name = names.remove(&pid).unwrap_or_else(|| "Jabra headset".into());

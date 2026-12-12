@@ -79,7 +79,7 @@ pub fn poll(ctx: &mut PollContext) {
         }
         let Some(d) = HidDev::open_feature_only(c) else { continue };
         let Some(level) = get(&d, CMD_LEVEL).filter(|&l| l <= 100) else { continue };
-        let charging = get(&d, CMD_CHARGING) == Some(1);
+        let charging = get(&d, CMD_CHARGING);
         let s = DeviceStatus {
             key: format!("blackshark:{}", hex4(pid)),
             name: "Razer BlackShark V3 X".into(),
@@ -88,7 +88,8 @@ pub fn poll(ctx: &mut PollContext) {
             hw: Some((VID, pid)),
             grace_sec: 600,
             percent: level as i32,
-            charging,
+            charging: charging == Some(1),
+            charge_reported: matches!(charging, Some(0 | 1)),
             ..Default::default()
         };
         CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(pid, (Instant::now(), s.clone()));

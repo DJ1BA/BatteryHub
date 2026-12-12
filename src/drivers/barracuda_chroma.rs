@@ -63,10 +63,10 @@ fn query(d: &HidDev, prop: u8) -> Option<u8> {
     None
 }
 
-fn read(c: &HidColl) -> Option<(i32, bool)> {
+fn read(c: &HidColl) -> Option<(i32, Option<u8>)> {
     let d = HidDev::open(c)?;
     let level = query(&d, PROP_BATTERY).or_else(|| query(&d, PROP_BATTERY))?;
-    Some((level as i32, query(&d, PROP_CHARGING) == Some(1)))
+    Some((level as i32, query(&d, PROP_CHARGING)))
 }
 
 pub fn poll(ctx: &mut PollContext) {
@@ -86,7 +86,7 @@ pub fn poll(ctx: &mut PollContext) {
         ..Default::default()
     };
     let s = match colls.iter().find_map(read) {
-        Some((level, charging)) => DeviceStatus { percent: level, charging, ..base },
+        Some((level, charging)) => DeviceStatus { percent: level, charging: charging == Some(1), charge_reported: matches!(charging, Some(0 | 1)), ..base },
         None => DeviceStatus { connected: false, ..base },
     };
     ctx.add(s, VID, PID);

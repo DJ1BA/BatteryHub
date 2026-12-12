@@ -48,6 +48,14 @@ const IDC_RULES_ENABLED: i32 = 110;
 const IDC_RULES_EDIT: i32 = 111;
 const IDC_RULES_PAUSE: i32 = 112;
 const IDC_RULES_ACTIVE: i32 = 114;
+const TAB_PRESET_RULES: i32 = 172;
+const TAB_CHARGE_RULE: i32 = 173;
+const IDC_CHARGE_RULE_ENABLED: i32 = 174;
+const IDC_CHARGE_RULE_DEVICE: i32 = 175;
+const IDC_CHARGE_RULE_SLEEP: i32 = 176;
+const IDC_CHARGE_RULE_HIBERNATE: i32 = 177;
+const IDC_CHARGE_RULE_STATUS: i32 = 178;
+const IDC_CHARGE_RULE_HIBERNATE_NOTE: i32 = 179;
 // Settings - application.
 const IDC_THEME: i32 = 120;
 const IDC_LANGUAGE: i32 = 121;
@@ -124,6 +132,9 @@ struct State {
     appearance_open: bool,
     dark: bool,
     devices: Vec<crate::device::DeviceStatus>,
+    charge_rule_tab: bool,
+    charge_rule_devices: Vec<String>,
+    charge_sleep_state: crate::charge_sleep::State,
     text: HashMap<i32, String>,
     checks: HashSet<i32>,
     disabled: HashSet<i32>,
@@ -146,6 +157,7 @@ thread_local! {
     static PAUSE_HOOK: RefCell<Option<Box<dyn Fn(bool)>>> = const { RefCell::new(None) };
     /// Set by the running widget: (automation on, paused, active rule name) from the live state.
     static RULES_STATE_HOOK: RefCell<Option<Box<dyn Fn() -> (bool, bool, Option<String>)>>> = const { RefCell::new(None) };
+    static CHARGE_SLEEP_HOOK: RefCell<Option<Box<dyn Fn(crate::charge_sleep::Rule)>>> = const { RefCell::new(None) };
     /// Set by the running widget: re-read the saved device order / lock and repaint the strip.
     static ORDER_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     /// The order dialog's working list of device keys.
@@ -332,6 +344,23 @@ pub fn set_rules_state_hook(f: impl Fn() -> (bool, bool, Option<String>) + 'stat
     RULES_STATE_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
 }
 
+pub fn set_charge_sleep_hook(f: impl Fn(crate::charge_sleep::Rule) + 'static) {
+    CHARGE_SLEEP_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+}
+
+pub fn set_charge_sleep_state(status: crate::charge_sleep::State) {
+    let repaint_rule = STATE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let changed = state.charge_sleep_state != status;
+        state.charge_sleep_state = status;
+        changed && state.section == SEC_RULES && state.charge_rule_tab
+    });
+    if repaint_rule {
+        refresh_charge_rule();
+        repaint(wnd());
+    }
+}
+
 fn wnd() -> HWND {
     STATE.with(|s| s.borrow().wnd)
 }
@@ -386,9 +415,16 @@ fn set_dword(name: &str, v: u32) {
 
 /// A snapshot supplied by the existing widget update, in display order.
 pub fn set_devices(devices: Vec<crate::device::DeviceStatus>) {
-    let overview = STATE.with(|slot| {
+    let (overview, charge_rule) = STATE.with(|slot| {
         let mut s = slot.borrow_mut();
         let changed = s.devices.len() != devices.len() || s.devices.iter().zip(&devices).any(|(old, new)| !device_page::same_reading(old, new));
+        let charge_rule = s.section == SEC_RULES
+            && s.charge_rule_tab
+            && (changed
+                || s.devices
+                    .iter()
+                    .zip(&devices)
+                    .any(|(old, new)| crate::charge_sleep::Charge::from_reading(old) != crate::charge_sleep::Charge::from_reading(new)));
         if s.devices.len() != devices.len() || s.devices.iter().zip(&devices).any(|(old, new)| old.key != new.key) {
             s.interaction.reset_device_inputs();
         }
@@ -402,9 +438,12 @@ pub fn set_devices(devices: Vec<crate::device::DeviceStatus>) {
             s.device_page = Some(device_page::DevicePage::new(first.clone(), false));
         }
         s.devices = devices;
-        changed && s.section == SEC_OVERVIEW
+        (changed && s.section == SEC_OVERVIEW, charge_rule)
     });
-    if overview {
+    if charge_rule {
+        refresh_charge_rule();
+    }
+    if overview || charge_rule {
         repaint(wnd());
     }
 }
@@ -606,7 +645,11 @@ fn switch_section(section: i32) {
     }
     if section == SEC_RULES {
         refresh_rules();
-        open_automation();
+        if STATE.with(|s| s.borrow().charge_rule_tab) {
+            refresh_charge_rule();
+        } else {
+            open_automation();
+        }
     } else if section == SEC_OVERVIEW {
         let selected = STATE.with(|s| s.borrow().device_page.as_ref().map(|p| (p.device.key.clone(), p.tab)));
         if let Some((key, device_page::Tab::History)) = selected {
@@ -647,6 +690,132 @@ fn refresh_rules() {
         None => tr("No active rule"),
     };
     set_text(IDC_RULES_ACTIVE, &line);
+}
+
+fn switch_automation_tab(charging: bool) {
+    if STATE.with(|s| s.borrow().charge_rule_tab == charging) || !pane::close() {
+        return;
+    }
+    STATE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        state.charge_rule_tab = charging;
+        state.interaction.reset_page();
+    });
+    if charging {
+        refresh_charge_rule();
+    } else {
+        open_automation();
+    }
+    transition(wnd());
+}
+
+fn refresh_charge_rule() {
+    use crate::charge_sleep::{Charge, Rule, State as RuleState, TIMER_MINUTES};
+    let rule = Rule::load();
+    let minutes: Vec<String> = TIMER_MINUTES.iter().map(|m| trf("{n} min", &[("n", &m.to_string())])).collect();
+    STATE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let device = state.devices.iter().find(|d| d.key == rule.device);
+        let capable = device.is_some_and(|d| Charge::from_reading(d) != Charge::Unknown);
+        let mut labels = vec![tr("Choose a device")];
+        let mut keys = vec![String::new()];
+        for d in state.devices.iter().filter(|d| !d.key.starts_with("demo:")) {
+            labels.push(d.name.clone());
+            keys.push(d.key.clone());
+        }
+        let device_index = keys.iter().position(|key| *key == rule.device).unwrap_or_else(|| {
+            let name = crate::settings::known(SETTINGS_KEY)
+                .into_iter()
+                .find(|(key, _)| *key == rule.device)
+                .and_then(|(_, line)| crate::dashboard::decode_status(&line))
+                .map_or_else(|| tr("Selected device is offline"), |(d, _)| d.name);
+            labels.push(name);
+            keys.push(rule.device.clone());
+            keys.len() - 1
+        });
+        let status = match state.charge_sleep_state {
+            RuleState::PowerError => tr("Could not change the Windows power timers. BatteryHub will retry any pending restoration."),
+            RuleState::Active => tr("Active. Timer changes apply the next time charging starts."),
+            _ if rule.device.is_empty() => tr("Choose a device to use this rule."),
+            _ if device.is_none_or(|d| !d.connected || d.asleep) => tr("Waiting for a fresh reading from this device."),
+            _ if !capable => tr("This device does not report a reliable charging state. The rule is unavailable for it."),
+            _ if !rule.enabled => String::new(),
+            RuleState::WaitForNewCharge => tr("Waiting for a new charging session."),
+            _ => tr("Waiting for charging to begin."),
+        };
+        state.charge_rule_devices = keys;
+        state.choices.insert(IDC_CHARGE_RULE_DEVICE, surface::Choice { labels, selected: device_index });
+        state.choices.insert(
+            IDC_CHARGE_RULE_SLEEP,
+            surface::Choice { labels: minutes.clone(), selected: TIMER_MINUTES.iter().position(|v| *v == rule.sleep).unwrap_or(3) },
+        );
+        let mut hibernate = vec![tr("Keep Windows timer"), tr("Never")];
+        hibernate.extend(minutes);
+        state.choices.insert(
+            IDC_CHARGE_RULE_HIBERNATE,
+            surface::Choice {
+                labels: hibernate,
+                selected: match rule.hibernate {
+                    None => 0,
+                    Some(0) => 1,
+                    Some(m) => TIMER_MINUTES.iter().position(|v| *v == m).map_or(0, |i| i + 2),
+                },
+            },
+        );
+        state.text.insert(IDC_CHARGE_RULE_STATUS, status);
+        let hibernate_disabled = rule.hibernate.is_some() && !crate::charge_sleep::hibernation_enabled();
+        state.text.insert(
+            IDC_CHARGE_RULE_HIBERNATE_NOTE,
+            if hibernate_disabled { tr("Hibernation is off or unavailable in Windows. The timer is saved for when it is available.") } else { String::new() },
+        );
+    });
+    set_checked(IDC_CHARGE_RULE_ENABLED, rule.enabled);
+    enable(
+        IDC_CHARGE_RULE_ENABLED,
+        rule.enabled
+            || STATE.with(|s| {
+                s.borrow().devices.iter().any(|d| d.key == rule.device && crate::charge_sleep::Charge::from_reading(d) != crate::charge_sleep::Charge::Unknown)
+            }),
+    );
+}
+
+fn save_charge_rule(id: i32) {
+    use crate::charge_sleep::{Rule, TIMER_MINUTES};
+    let mut rule = Rule::load();
+    match id {
+        IDC_CHARGE_RULE_ENABLED => rule.enabled = checked(id),
+        IDC_CHARGE_RULE_DEVICE => {
+            let i = selected(id);
+            rule.device = STATE.with(|s| s.borrow().charge_rule_devices.get(i).cloned()).unwrap_or_default();
+            if rule.device.is_empty() {
+                rule.enabled = false;
+            }
+        }
+        IDC_CHARGE_RULE_SLEEP => {
+            if let Some(minutes) = TIMER_MINUTES.get(selected(id)) {
+                rule.sleep = *minutes;
+            }
+        }
+        IDC_CHARGE_RULE_HIBERNATE => {
+            rule.hibernate = match selected(id) {
+                0 => None,
+                1 => Some(0),
+                i => TIMER_MINUTES.get(i - 2).copied(),
+            }
+        }
+        _ => return,
+    }
+    if rule.save() {
+        CHARGE_SLEEP_HOOK.with(|h| {
+            if let Some(f) = h.borrow().as_ref() {
+                f(rule);
+            }
+        });
+        refresh_charge_rule();
+    } else {
+        refresh_charge_rule();
+        set_text(IDC_CHARGE_RULE_STATUS, &tr("Could not save the charging rule."));
+    }
 }
 
 fn apply_theme(h: HWND) {
@@ -700,6 +869,9 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let code = ((wp.0 >> 16) & 0xFFFF) as u32;
                 match id {
                     SEC_OVERVIEW | SEC_RULES | SEC_SETTINGS | SEC_UPDATE | SEC_HELP => switch_section(id),
+                    TAB_PRESET_RULES | TAB_CHARGE_RULE => switch_automation_tab(id == TAB_CHARGE_RULE),
+                    IDC_CHARGE_RULE_ENABLED => save_charge_rule(id),
+                    IDC_CHARGE_RULE_DEVICE | IDC_CHARGE_RULE_SLEEP | IDC_CHARGE_RULE_HIBERNATE if code == CBN_SELCHANGE => save_charge_rule(id),
                     STAB_APP | STAB_WIDGET => {
                         STATE.with(|s| {
                             let mut s = s.borrow_mut();

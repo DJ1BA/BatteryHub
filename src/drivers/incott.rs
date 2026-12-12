@@ -65,6 +65,7 @@ pub fn poll(ctx: &mut PollContext) {
             grace_sec: 1800,
             percent: level,
             charging,
+            charge_reported: true,
             ..Default::default()
         },
         VID,

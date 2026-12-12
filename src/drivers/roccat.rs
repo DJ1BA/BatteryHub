@@ -76,6 +76,7 @@ pub fn decode(pid: u16, r: &[u8]) -> Option<DeviceStatus> {
         via: "2.4 GHz receiver".into(),
         millivolts: mv,
         charging,
+        charge_reported: r.len() > 10,
         grace_sec: 60,
         ..Default::default()
     };

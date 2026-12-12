@@ -98,7 +98,7 @@ pub fn poll(ctx: &mut PollContext) {
         ..Default::default()
     };
     let s = match reading {
-        Reading::Battery(percent, charging) => DeviceStatus { percent, charging, ..base },
+        Reading::Battery(percent, charging) => DeviceStatus { charge_reported: true, percent, charging, ..base },
         Reading::Asleep => DeviceStatus { asleep: true, ..base },
         Reading::Away => DeviceStatus { connected: false, ..base },
     };

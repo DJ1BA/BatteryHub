@@ -191,7 +191,7 @@ fn instance(c: &HidColl) -> String {
 /// None for a device that is off or asleep: left out of the read (see the module comment).
 fn status(base: DeviceStatus, a: Option<Answer>) -> Option<DeviceStatus> {
     match a {
-        Some(Answer::Battery(level, charging)) => Some(DeviceStatus { percent: level, charging, ..base }),
+        Some(Answer::Battery(level, charging)) => Some(DeviceStatus { charge_reported: true, percent: level, charging, ..base }),
         Some(Answer::Asleep) => None,
         None => Some(DeviceStatus { connected: false, ..base }),
     }

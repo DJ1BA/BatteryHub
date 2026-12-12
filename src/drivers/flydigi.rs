@@ -129,6 +129,7 @@ fn poll_one(ctx: &mut PollContext, pid: u16) {
             via: if r.wireless { "2.4 GHz receiver".into() } else { "USB cable".into() },
             percent: r.percent,
             charging: r.charging,
+            charge_reported: true,
             full: r.full,
             ..base
         },

@@ -159,7 +159,7 @@ fn status(key: &str, pid: u16, r: &Reading, last: Option<(i32, bool, bool)>) -> 
             ..base
         });
     };
-    Some(DeviceStatus { percent: level, charging, full, ..base })
+    Some(DeviceStatus { percent: level, charging, full, charge_reported: true, charge_cached: r.battery.is_none(), ..base })
 }
 
 fn poll_inner(ctx: &mut PollContext, full: bool) {

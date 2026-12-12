@@ -255,7 +255,7 @@ pub fn poll(ctx: &mut PollContext) {
     for d in devices {
         let now = Instant::now();
         let mut fresh = None;
-        if retry_after().lock().is_ok_and(|m| m.get(&d.addr).is_none_or(|at| at.elapsed().as_secs() >= RETRY_SECS)) {
+        if ctx.fresh_power || retry_after().lock().is_ok_and(|m| m.get(&d.addr).is_none_or(|at| at.elapsed().as_secs() >= RETRY_SECS)) {
             if let Some(link) = open(d.addr) {
                 fresh = ask(&link);
             }
@@ -295,6 +295,8 @@ pub fn poll(ctx: &mut PollContext) {
             via: "Bluetooth".into(),
             percent,
             charging,
+            charge_reported: percent >= 0,
+            charge_cached: fresh.is_none(),
             buds: Some(buds),
             detail: format!("{}  {}", buds.text(), case),
             grace_sec: 300,

@@ -71,7 +71,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match colls.iter().find_map(read) {
-            Some((level, charging)) => DeviceStatus { percent: level, charging: charging || cable, ..base },
+            Some((level, charging)) => DeviceStatus { charge_reported: true, percent: level, charging: charging || cable, ..base },
             None if cable => continue, // the receiver may still answer
             None => DeviceStatus { connected: false, ..base },
         };

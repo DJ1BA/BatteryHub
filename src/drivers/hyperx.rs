@@ -65,7 +65,7 @@ pub fn decode(r: &[u8]) -> Option<Frame> {
 struct Reading {
     level: Option<i32>,
     mv: i32,
-    charging: bool,
+    charging: Option<bool>,
 }
 
 fn query(c: &HidColl) -> Option<Reading> {
@@ -78,13 +78,13 @@ fn query(c: &HidColl) -> Option<Reading> {
         return None;
     }
     let end = Deadline::in_ms(WAIT_MS);
-    let mut charging = false;
+    let mut charging = None;
     while !end.passed() {
         let Some(f) = d.read(end.left_ms()).and_then(|r| decode(&r)) else { continue };
         match f {
             Frame::Battery(level, mv) => return Some(Reading { level, mv, charging }),
-            Frame::Charger(on) => charging = on,
-            Frame::Headset(false) => return Some(Reading { level: None, mv: 0, charging: false }),
+            Frame::Charger(on) => charging = Some(on),
+            Frame::Headset(false) => return Some(Reading { level: None, mv: 0, charging: None }),
             Frame::Headset(true) => {}
         }
     }
@@ -109,7 +109,9 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match found {
-            Some(Reading { level: Some(level), mv, charging }) => DeviceStatus { percent: level, millivolts: mv, charging, ..base },
+            Some(Reading { level: Some(level), mv, charging }) => {
+                DeviceStatus { percent: level, millivolts: mv, charging: charging.unwrap_or(false), charge_reported: charging.is_some(), ..base }
+            }
             _ => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, vid, pid);

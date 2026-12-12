@@ -303,7 +303,7 @@ fn poll_model(ctx: &mut PollContext, pid: u16, pre: &[u8], name: &str, legacy: b
         }
     }
     let s = match found {
-        Some((level, charging, full)) => DeviceStatus { percent: level, charging, full, ..base },
+        Some((level, charging, full)) => DeviceStatus { charge_reported: true, percent: level, charging, full, ..base },
         None => DeviceStatus { connected: false, ..base },
     };
     ctx.add(s, VID, pid);

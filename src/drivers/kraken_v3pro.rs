@@ -98,7 +98,7 @@ pub fn poll(ctx: &mut PollContext) {
             }
         }
         let st = match found {
-            Some((level, charging)) => DeviceStatus { percent: level, charging, ..base },
+            Some((level, charging)) => DeviceStatus { charge_reported: true, percent: level, charging, ..base },
             None => DeviceStatus { connected: false, ..base }, // no reply: the headset is off
         };
         ctx.add(st, VID, PID);

@@ -291,6 +291,7 @@ impl Session {
 struct Reading {
     percent: i32,
     charging: bool,
+    charge_reported: bool,
     full: bool,
     mv: i32,
 }
@@ -345,6 +346,7 @@ fn read_one(c: &HidColl) -> Option<State> {
     Some(State::Reading(Reading {
         percent: s.reported.percent.unwrap_or_else(|| voltage_percent(mv)),
         charging: charge == CHARGE_CHARGING,
+        charge_reported: s.reported.charge.is_some(),
         full: charge == CHARGE_FULL,
         mv,
     }))
@@ -378,7 +380,7 @@ fn poll_all(ctx: &mut PollContext) {
     // The lock spans the gate and the session: a full and a quick read must not talk at once.
     let mut guard = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let cached = *guard;
-    let fresh = cached.filter(|l| l.at.elapsed() < interval(l.state));
+    let fresh = cached.filter(|l| !ctx.fresh_power && l.at.elapsed() < interval(l.state));
     let state = match fresh {
         Some(l) => l.state,
         None => {
@@ -403,7 +405,9 @@ fn poll_all(ctx: &mut PollContext) {
         ..Default::default()
     };
     let s = match state {
-        State::Reading(r) => DeviceStatus { percent: r.percent, charging: r.charging, full: r.full, millivolts: r.mv, ..base },
+        State::Reading(r) => DeviceStatus {
+            percent: r.percent, charging: r.charging, full: r.full, millivolts: r.mv, charge_reported: r.charge_reported, charge_cached: fresh.is_some(), ..base
+        },
         State::Offline => DeviceStatus { connected: false, ..base },
         State::Unknown => base,
     };

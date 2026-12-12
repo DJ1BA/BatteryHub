@@ -91,7 +91,7 @@ pub fn poll(ctx: &mut PollContext) {
         ..Default::default()
     };
     let s = match colls.iter().find_map(query) {
-        Some(Reply::Battery(mv, charging)) => DeviceStatus { percent: percent(mv), millivolts: mv, charging, ..base },
+        Some(Reply::Battery(mv, charging)) => DeviceStatus { charge_reported: true, percent: percent(mv), millivolts: mv, charging, ..base },
         Some(Reply::Offline) => DeviceStatus { connected: false, ..base },
         // No answer at all: leave the dongle to the general Logitech driver.
         None => return,

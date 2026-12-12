@@ -86,7 +86,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match colls.iter().find_map(|c| query(c, pid == CABLE)) {
-            Some(Reading::Level(percent, charging, full)) => DeviceStatus { percent, charging, full, ..base },
+            Some(Reading::Level(percent, charging, full)) => DeviceStatus { charge_reported: true, percent, charging, full, ..base },
             Some(Reading::Asleep) => DeviceStatus { connected: false, ..base },
             None => continue,
         };

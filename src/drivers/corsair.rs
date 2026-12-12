@@ -98,7 +98,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match reading {
-            Reading { level: Some(level), charging, full } => DeviceStatus { percent: level, charging, full, ..base },
+            Reading { level: Some(level), charging, full } => DeviceStatus { charge_reported: true, percent: level, charging, full, ..base },
             _ => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, vid, pid);

@@ -107,7 +107,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match reading {
-            Reading::Awake(level, charging) => DeviceStatus { percent: level, charging: charging || cable, ..base },
+            Reading::Awake(level, charging) => DeviceStatus { charge_reported: true, percent: level, charging: charging || cable, ..base },
             Reading::Waking | Reading::Asleep => DeviceStatus { asleep: true, ..base },
         };
         ctx.add(s, vid, pid);

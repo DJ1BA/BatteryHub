@@ -4,6 +4,11 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.1.9 · December 13, 2026
+
+- Added the optional **Quick sleep while charging** rule under **Automation → Charging rules**. Choose a device that reports its charging state and set separate AC sleep and hibernation timers. The sleep timer defaults to five minutes.
+- BatteryHub restores the original timers when the rule ends or on startup after a crash. After Windows wakes, the shorter timers stay in effect only when a fresh reading confirms the device is still charging below 100%.
+
 ## v1.1.8 · December 12, 2026
 
 - The first-time setup offers a choice of BatteryHub languages and saves the selection before launch. Updates keep the existing choice.

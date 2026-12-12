@@ -67,7 +67,7 @@ pub fn poll(ctx: &mut PollContext) {
     };
     let s = match reading {
         Reading::Asleep => DeviceStatus { asleep: true, ..base },
-        Reading::Level { percent, mv, charging } => DeviceStatus { percent, millivolts: mv, charging, ..base },
+        Reading::Level { percent, mv, charging } => DeviceStatus { charge_reported: true, percent, millivolts: mv, charging, ..base },
     };
     ctx.add(s, VID, PID);
 }

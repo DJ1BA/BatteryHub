@@ -59,6 +59,7 @@ pub fn poll(ctx: &mut PollContext) {
         if let Some((percent, charging)) = colls.iter().find_map(query) {
             status.percent = percent;
             status.charging = charging;
+            status.charge_reported = true;
         } else {
             status.connected = false;
         }

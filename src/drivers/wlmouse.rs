@@ -90,7 +90,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match found {
-            Some((level, charging)) => DeviceStatus { percent: level, charging, ..base },
+            Some((level, charging)) => DeviceStatus { charge_reported: true, percent: level, charging, ..base },
             None => DeviceStatus { connected: false, ..base },
         };
         match found_by.iter_mut().find(|(o, _)| o.key == s.key) {

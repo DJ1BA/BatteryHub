@@ -91,6 +91,8 @@ fn plan(src: Source, pid: u16, in_len: u16, physical_pids: &[u16]) -> Action {
 enum Report {
     /// Battery percent, charging, full (state 0x2 / DS4 level 11 on the cable: full, NOT charging).
     Battery(i32, bool, bool),
+    /// Battery level was present but the charge state was unknown or a charging error.
+    UnverifiedBattery(i32),
     /// The DS4 wireless adapter answered without a controller paired to it.
     NoController,
     /// Not a report that carries the battery (or the reduced Bluetooth report).
@@ -126,7 +128,8 @@ fn decode_report(pid: u16, bt: bool, r: &[u8]) -> Report {
         match b >> 4 {
             0x1 => Report::Battery(pct, true, false),
             0x2 => Report::Battery(pct, false, true),
-            _ => Report::Battery(pct, false, false),
+            0x0 => Report::Battery(pct, false, false),
+            _ => Report::UnverifiedBattery(pct),
         }
     }
 }
@@ -391,19 +394,20 @@ pub fn poll(ctx: &mut PollContext) {
         if bt {
             let _ = d.get_feature(0x05); // switches the controller to full reports
         }
-        let (mut pct, mut charging, mut full, mut found) = (-1, false, false, false);
+        let (mut pct, mut charging, mut full, mut charge_reported) = (-1, false, false, false);
         let end = Deadline::in_ms(500);
-        while !found && !end.passed() {
+        while !charge_reported && !end.passed() {
             let Some(r) = d.read(100).filter(|r| r.len() >= 10) else { continue };
             match decode_report(c.pid, bt, &r) {
                 Report::Battery(p, ch, fu) => {
-                    (pct, charging, full, found) = (p, ch, fu, true);
+                    (pct, charging, full, charge_reported) = (p, ch, fu, true);
                 }
+                Report::UnverifiedBattery(p) => { pct = p; break; }
                 Report::NoController => break, // wireless adapter without a controller
                 Report::Other => {}
             }
         }
-        if !found {
+        if pct < 0 {
             continue; // silent device: the widget keeps the last known value / marks it asleep
         }
         let via = if bt {
@@ -420,6 +424,7 @@ pub fn poll(ctx: &mut PollContext) {
             via: via.into(),
             percent: pct,
             charging,
+            charge_reported,
             full,
             vid: 0x054C,
             hw: Some((c.vid, c.pid)),
@@ -619,6 +624,7 @@ mod tests {
     fn dualsense_usb_and_bluetooth() {
         // USB report 01, byte 53: level 6, discharging -> 65%.
         assert_eq!(decode_report(0x0CE6, false, &report(0x01, 64, 53, 0x06)), Report::Battery(65, false, false));
+        assert_eq!(decode_report(0x0CE6, false, &report(0x01, 64, 53, 0xA6)), Report::UnverifiedBattery(65));
         // Bluetooth report 31, byte 54: level 3, charging (state 1).
         assert_eq!(decode_report(0x0CE6, true, &report(0x31, 78, 54, 0x13)), Report::Battery(35, true, false));
         // State 2: fully charged - full, NOT charging (Linux hid-playstation semantics).

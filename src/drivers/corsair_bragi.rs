@@ -166,6 +166,7 @@ fn mouse_status(c: &HidColl, product: u32, level: i32, charge: Option<u32>, via:
         via: via.into(),
         percent: level,
         charging: charge == Some(1),
+        charge_reported: matches!(charge, Some(1..=3)),
         full: charge == Some(3),
         grace_sec: 1800,
         vid: VID,
@@ -243,7 +244,13 @@ fn read_receiver(c: &HidColl, rx_pid: u16) -> Option<Vec<DeviceStatus>> {
             }
         } else if !headset_seen {
             headset_seen = true;
-            out.push(DeviceStatus { percent: pct, charging: charge == Some(1), full: charge == Some(3), ..headset_base(rx_pid) });
+            out.push(DeviceStatus {
+                percent: pct,
+                charging: charge == Some(1),
+                full: charge == Some(3),
+                charge_reported: matches!(charge, Some(1..=3)),
+                ..headset_base(rx_pid)
+            });
         }
     }
     if !any_reply {

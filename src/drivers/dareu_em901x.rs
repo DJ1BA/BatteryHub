@@ -86,7 +86,7 @@ fn poll_model(ctx: &mut PollContext, vid: u16, cable: u16, receiver: u16, name: 
         };
         match found {
             Some((level, charging)) => {
-                ctx.add(DeviceStatus { percent: level, charging: charging || pid == cable, ..base }, vid, pid);
+                ctx.add(DeviceStatus { charge_reported: true, percent: level, charging: charging || pid == cable, ..base }, vid, pid);
                 if pid == cable {
                     cable_read = true;
                     ctx.claim(vid, receiver);

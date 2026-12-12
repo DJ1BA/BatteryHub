@@ -74,7 +74,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match colls.iter().find_map(|c| read(c, cable)) {
-            Some(State::Battery(percent, charging)) => DeviceStatus { percent, charging, ..base },
+            Some(State::Battery(percent, charging)) => DeviceStatus { charge_reported: true, percent, charging, ..base },
             _ => DeviceStatus { connected: false, ..base },
         };
         // The cable (asked first) speaks for the mouse while it is plugged in.

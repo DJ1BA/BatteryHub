@@ -169,6 +169,7 @@ fn poll_keyboard(ctx: &mut PollContext, rpid: u16) {
         percent: b.percent as i32,
         millivolts: b.millivolts,
         charging: b.charging,
+        charge_reported: true,
         full: b.full,
         ..base(key(kb), name, DeviceKind::Keyboard, rpid)
     };
@@ -185,6 +186,7 @@ pub fn poll(ctx: &mut PollContext) {
             let s = DeviceStatus {
                 percent: m.percent as i32,
                 charging: m.charging,
+                charge_reported: true,
                 ..base(format!("keychron:{}", hex4(m.pid)), mouse_name(m.pid), DeviceKind::Mouse, rpid)
             };
             ctx.add(s, VID, rpid);

@@ -124,6 +124,7 @@ pub fn poll(ctx: &mut PollContext) {
                 let (r, ch) = command(&d, tid, 0x07, 0x84, 0x02);
                 if r == Rz::Ok {
                     s.charging = ch[1] == 1;
+                    s.charge_reported = matches!(ch[1], 0 | 1);
                 }
             }
             // Cable + receiver can report the same device; keep a live reading over an offline one.
@@ -133,6 +134,7 @@ pub fn poll(ctx: &mut PollContext) {
                     e.percent = s.percent;
                 }
                 e.charging |= s.charging;
+                e.charge_reported |= s.charge_reported;
                 ctx.claim(vid, pid);
             } else {
                 ctx.add(DeviceStatus { hw: Some((vid, pid)), ..s }, vid, pid);

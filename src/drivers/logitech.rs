@@ -320,6 +320,7 @@ fn read_battery20(h: &Hidpp, idx: u8, pid: u16, s: &mut DeviceStatus) -> bool {
             s.level_text = txt.into();
         }
         s.charging = matches!(st, 1..=3);
+        s.charge_reported = st <= 3;
         s.full = st == 3;
         return true;
     }
@@ -329,6 +330,7 @@ fn read_battery20(h: &Hidpp, idx: u8, pid: u16, s: &mut DeviceStatus) -> bool {
     {
         let st = p[2];
         s.charging = (1..=4).contains(&st);
+        s.charge_reported = st <= 4;
         s.full = st == 3;
         s.percent = if p[0] <= 100 { p[0] as i32 } else { -1 };
         if s.percent == 0 && st == 3 {
@@ -342,6 +344,7 @@ fn read_battery20(h: &Hidpp, idx: u8, pid: u16, s: &mut DeviceStatus) -> bool {
     {
         s.millivolts = ((p[0] as i32) << 8) | p[1] as i32;
         s.charging = p[2] & 0x80 != 0;
+        s.charge_reported = true;
         if s.millivolts != 0 {
             s.percent = li_ion_percent(s.millivolts);
         }
@@ -353,6 +356,7 @@ fn read_battery20(h: &Hidpp, idx: u8, pid: u16, s: &mut DeviceStatus) -> bool {
     {
         s.millivolts = ((p[0] as i32) << 8) | p[1] as i32;
         s.charging = p[2] == 0x03;
+        s.charge_reported = true;
         if s.millivolts != 0 {
             s.percent = headset_percent(pid, s.millivolts);
         }
@@ -418,6 +422,7 @@ fn read_battery10(h: &Hidpp, idx: u8, s: &mut DeviceStatus) -> bool {
     {
         s.percent = p[0] as i32;
         s.charging = (0x21..=0x26).contains(&p[2]);
+        s.charge_reported = true;
         return true;
     }
     if let Reply::Ok(p) = h.request(idx, 0x81, 0x07, &[], true, 500)
@@ -435,6 +440,7 @@ fn read_battery10(h: &Hidpp, idx: u8, s: &mut DeviceStatus) -> bool {
         }
         .into();
         s.charging = (0x21..=0x26).contains(&p[1]);
+        s.charge_reported = true;
         return true;
     }
     false

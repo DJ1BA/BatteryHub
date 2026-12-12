@@ -73,10 +73,10 @@ fn query<T>(d: &HidDev, cmd: u8, parse: fn(&[u8]) -> Option<T>) -> Option<T> {
     None
 }
 
-fn read(c: &HidColl) -> Option<(i32, bool)> {
+fn read(c: &HidColl) -> Option<(i32, Option<bool>)> {
     let d = HidDev::open(c)?;
     let level = query(&d, CMD_BATTERY, parse_battery)?;
-    Some((level, query(&d, CMD_CHARGING, parse_charging).unwrap_or(false)))
+    Some((level, query(&d, CMD_CHARGING, parse_charging)))
 }
 
 pub fn poll(ctx: &mut PollContext) {
@@ -100,13 +100,14 @@ pub fn poll(ctx: &mut PollContext) {
         match colls.iter().find_map(read) {
             Some((level, charging)) => {
                 // Both ids can answer at once while charging: one entry, the charging reading wins.
+                let status = DeviceStatus { percent: level, charging: charging.unwrap_or(false), charge_reported: charging.is_some(), ..base };
                 if let Some(o) = ctx.out.iter_mut().find(|o| o.key == key) {
-                    if charging || !o.connected {
-                        *o = DeviceStatus { percent: level, charging, hw: o.hw, ..base };
+                    if status.charging || !o.connected || (!o.charge_reported && status.charge_reported) {
+                        *o = DeviceStatus { hw: o.hw, ..status };
                     }
                     ctx.claim(VID, pid);
                 } else {
-                    ctx.add(DeviceStatus { percent: level, charging, ..base }, VID, pid);
+                    ctx.add(status, VID, pid);
                 }
             }
             None if ctx.out.iter().any(|o| o.key == key) => ctx.claim(VID, pid),

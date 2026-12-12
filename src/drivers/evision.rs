@@ -145,6 +145,7 @@ pub fn poll(ctx: &mut PollContext) {
             Some((level, charging)) => {
                 s.percent = level;
                 s.charging = charging;
+                s.charge_reported = true;
             }
             // Never answered: receiver present, keyboard off. Answered before: asleep, the app keeps
             // the last level.

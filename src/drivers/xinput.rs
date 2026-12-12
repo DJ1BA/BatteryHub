@@ -58,6 +58,7 @@ fn poll_wgi(ctx: &mut PollContext) -> (usize, usize) {
             via: "Xbox Wireless / Bluetooth".into(),
             percent: clamp100(rem * 100 / full),
             charging: st == BatteryStatus::Charging,
+            charge_reported: matches!(st, BatteryStatus::Charging | BatteryStatus::Discharging),
             ..Default::default()
         };
         ctx.add(s, vid, pid);

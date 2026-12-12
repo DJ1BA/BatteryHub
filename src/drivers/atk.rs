@@ -61,10 +61,10 @@ fn query(d: &HidDev, cmd: u8) -> Option<u8> {
     None
 }
 
-fn read(c: &HidColl) -> Option<(i32, bool)> {
+fn read(c: &HidColl) -> Option<(i32, Option<u8>)> {
     let d = HidDev::open(c)?;
     let level = query(&d, CMD_LEVEL).filter(|l| (1..=100).contains(l))?;
-    Some((level as i32, query(&d, CMD_CHARGING) == Some(1)))
+    Some((level as i32, query(&d, CMD_CHARGING)))
 }
 
 static NEXT_TRY: Mutex<Option<Instant>> = Mutex::new(None);
@@ -94,7 +94,8 @@ pub fn poll(ctx: &mut PollContext) {
         kind: DeviceKind::Mouse,
         via: "2.4 GHz receiver".into(),
         percent: level,
-        charging,
+        charging: charging == Some(1),
+        charge_reported: matches!(charging, Some(0 | 1)),
         hw: Some((VID, NANO_DONGLE)),
         grace_sec: 1800,
         ..Default::default()

@@ -85,7 +85,7 @@ pub fn poll(ctx: &mut PollContext) {
         ..Default::default()
     };
     let s = match read(first) {
-        Some(Some((level, charging))) => DeviceStatus { percent: level, charging, ..base },
+        Some(Some((level, charging))) => DeviceStatus { charge_reported: true, percent: level, charging, ..base },
         Some(None) => DeviceStatus { connected: false, ..base },
         None => return,
     };

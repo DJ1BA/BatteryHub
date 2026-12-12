@@ -87,6 +87,7 @@ fn report(ctx: &mut PollContext, pid: u16, via: &str, (percent, charging): (i32,
         kind: DeviceKind::Mouse,
         percent,
         charging,
+        charge_reported: true,
         hw: Some((VID, pid)),
         grace_sec: GRACE_SEC,
         ..Default::default()

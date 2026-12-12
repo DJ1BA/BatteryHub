@@ -169,10 +169,10 @@ pub fn poll(ctx: &mut PollContext) {
                 let charging = on_power || p.cable;
                 // Receiver and cable both present (charging): one entry.
                 if let Some(o) = ctx.out.iter_mut().find(|o| o.key == p.key) {
-                    *o = DeviceStatus { percent: level, charging, millivolts: mv, hw: o.hw, via: o.via.clone(), ..base };
+                    *o = DeviceStatus { charge_reported: true, percent: level, charging, millivolts: mv, hw: o.hw, via: o.via.clone(), ..base };
                     ctx.claim(vid, pid);
                 } else {
-                    ctx.add(DeviceStatus { percent: level, charging, millivolts: mv, ..base }, vid, pid);
+                    ctx.add(DeviceStatus { charge_reported: true, percent: level, charging, millivolts: mv, ..base }, vid, pid);
                 }
             }
             _ if p.cable => ctx.claim(vid, pid), // the cable alone does not answer: nothing to show

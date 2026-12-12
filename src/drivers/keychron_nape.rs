@@ -84,6 +84,7 @@ pub fn poll(ctx: &mut PollContext) {
             hw: Some((VID, pid)),
             percent: level,
             charging: charging || !receiver,
+            charge_reported: true,
             grace_sec: 1800,
             ..Default::default()
         };

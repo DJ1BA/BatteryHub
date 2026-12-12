@@ -113,7 +113,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match info {
-            Info::Battery(level, charging) => DeviceStatus { percent: level, charging: charging || cable, ..base },
+            Info::Battery(level, charging) => DeviceStatus { charge_reported: true, percent: level, charging: charging || cable, ..base },
             Info::NotLinked => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, VID, pid);

@@ -287,6 +287,7 @@ pub fn poll(ctx: &mut PollContext) {
             waited |= just_started;
             if let Some(b) = got {
                 apply_fast_pair(&mut s, &b);
+                s.charge_reported = (b.left >= 0 || b.right >= 0) && ble::listening_since().is_some_and(|since| b.at >= since);
             }
         }
         ctx.out.push(s);

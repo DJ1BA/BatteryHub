@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use batteryhub::cardfx::{BlurScratch, CardBg, CardContent, Layer, compose_card};
+use batteryhub::charge_sleep;
 use batteryhub::device::Missing;
 use batteryhub::gui;
 use batteryhub::i18n::{n_, tr, trf};
@@ -62,6 +63,7 @@ const TIMER_QUICK: usize = 5;
 const TIMER_AUTO_UPDATE: usize = 6;
 /// "Update finished" message shortly after the first start of an updated version.
 const TIMER_UPDATED: usize = 7;
+const TIMER_CHARGE_RESUME: usize = 8;
 /// Frames of the hover card's fade / slide (~60 per second while it runs).
 const TIMER_CARD: usize = 20;
 /// Removes the low-battery notification's temporary icon.
@@ -443,6 +445,10 @@ struct App {
     devices: BTreeMap<String, Tracked>,
     order: Vec<String>,
     polling: bool,
+    charge_sleep: charge_sleep::Controller,
+    charge_resume: bool,
+    charge_suspended: bool,
+    skip_charge_result: bool,
     loaded: bool,
     /// A refresh started from the menu: show the ↻ indicator until it finishes.
     manual: bool,
@@ -4811,6 +4817,52 @@ impl App {
 
     // ---- polling -------------------------------------------------------------------------------
 
+    fn charge_resume(&mut self) {
+        self.charge_suspended = false;
+        if !self.charge_sleep.needs_resume_read() || self.charge_resume {
+            return;
+        }
+        self.charge_resume = true;
+        self.skip_charge_result = self.polling;
+        unsafe {
+            SetTimer(Some(self.main), TIMER_DEVCHANGE, 2000, None);
+            SetTimer(Some(self.main), TIMER_CHARGE_RESUME, 30_000, None);
+        }
+    }
+
+    fn charge_reading(&mut self, readings: &[DeviceStatus], full: bool) {
+        if std::mem::take(&mut self.skip_charge_result) || self.charge_suspended || (self.charge_resume && !full) {
+            return;
+        }
+        let poll = if std::mem::take(&mut self.charge_resume) {
+            let _ = unsafe { KillTimer(Some(self.main), TIMER_CHARGE_RESUME) };
+            charge_sleep::Poll::AfterResume
+        } else if full {
+            charge_sleep::Poll::Full
+        } else {
+            charge_sleep::Poll::Quick
+        };
+        let merged = &self.merged;
+        self.charge_sleep.observe(readings, poll, |key, selected| {
+            if merged.contains_key(selected) {
+                settings::resolve_merged(merged, key) == settings::resolve_merged(merged, selected)
+            } else {
+                key == selected || (merged.contains_key(key) && settings::resolve_merged(merged, key) == selected)
+            }
+        });
+        batteryhub::main_window::set_charge_sleep_state(self.charge_sleep.state());
+    }
+
+    fn charge_resume_timeout(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.main), TIMER_CHARGE_RESUME) };
+        if self.charge_resume {
+            self.skip_charge_result = self.polling;
+            self.charge_sleep.observe(&[], charge_sleep::Poll::AfterResume, |_, _| false);
+            self.charge_resume = false;
+            batteryhub::main_window::set_charge_sleep_state(self.charge_sleep.state());
+        }
+    }
+
     fn start_poll(&mut self) {
         if self.polling {
             // A read (full or quick) is running: if this one is for a device change, do it right
@@ -4826,14 +4878,18 @@ impl App {
         let rescan = !self.scanned || self.devchange || self.forget;
         self.scanned = true;
         dbg_log(&format!("poll started (device change: {}, rescan: {rescan}, interval: {} min)", self.devchange, refresh_minutes()));
-        ui::poll_async(self.main, WM_POLL_DONE, rescan);
+        if self.charge_resume {
+            ui::run_async(self.main, WM_POLL_DONE, batteryhub::device::poll_devices_after_resume);
+        } else {
+            ui::poll_async(self.main, WM_POLL_DONE, rescan);
+        }
     }
 
     /// Quick read of headset dongles and of receivers whose device is off or asleep (switching a
     /// headset on / off or waking
     /// a mouse is not a device change for Windows).
     fn start_quick(&mut self) {
-        if self.polling || !refresh_on_change() {
+        if self.polling || self.charge_resume || !refresh_on_change() {
             return;
         }
         let mut ids: HashSet<(u16, u16)> = self.offline_hw.clone();
@@ -4909,6 +4965,7 @@ impl App {
 
     /// Merges a quick read: only devices behind the receivers in `ids` are updated or removed.
     fn on_quick_result(&mut self, mut fresh: Vec<DeviceStatus>, ids: &[(u16, u16)]) {
+        self.charge_reading(&fresh, false);
         self.polling = false;
         self.canonicalize(&mut fresh);
         let keys: HashSet<String> = fresh.iter().map(|s| s.key.clone()).collect();
@@ -5453,6 +5510,7 @@ impl App {
     }
 
     fn on_result(&mut self, mut fresh: Vec<DeviceStatus>) {
+        self.charge_reading(&fresh, true);
         fresh.extend(demo_devices());
         self.infer_charging(&mut fresh);
         self.canonicalize(&mut fresh);
@@ -5679,7 +5737,10 @@ fn import_settings(main: HWND) {
     };
     match batteryhub::backup::apply(SETTINGS_KEY, &entries) {
         Ok(()) => {
-            with_app(|a| a.refresh_settings());
+            with_app(|a| {
+                a.charge_sleep.configure(charge_sleep::Rule::load());
+                a.refresh_settings();
+            });
             backup_message(main, &tr("Settings imported. Restart BatteryHub to apply them."), MB_OK | MB_ICONINFORMATION);
         }
         Err(e) => backup_message(main, &format!("{}\n\n{e}", tr("Import failed. Your original settings were restored.")), MB_OK | MB_ICONWARNING),
@@ -5835,6 +5896,20 @@ fn open_widget_settings(main: HWND) {
 fn prepare_main_window(main: HWND) {
     let devices = with_app(|a| a.overview_devices()).unwrap_or_default();
     batteryhub::main_window::set_devices(devices);
+    if let Some(state) = with_app(|a| a.charge_sleep.state()) {
+        batteryhub::main_window::set_charge_sleep_state(state);
+    }
+    batteryhub::main_window::set_charge_sleep_hook(|rule| {
+        with_app(|a| {
+            let enabled = rule.enabled;
+            a.charge_sleep.configure(rule);
+            if enabled && !a.charge_sleep.needs_resume_read() {
+                a.devchange = true;
+                a.start_poll();
+            }
+            batteryhub::main_window::set_charge_sleep_state(a.charge_sleep.state());
+        });
+    });
     batteryhub::main_window::set_refresh_hook(|| {
         with_app(|a| a.manual_refresh(false));
     });
@@ -7791,6 +7866,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         a.devchange = true;
                         a.start_poll();
                     }
+                    TIMER_CHARGE_RESUME => a.charge_resume_timeout(),
                     TIMER_QUICK => a.start_quick(),
                     TIMER_NOTIFY => a.end_notify(),
                     TIMER_AWAY => a.away_step(),
@@ -7952,17 +8028,26 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             // Sign-out, restart or shutdown: write the history before the process is ended.
             WM_ENDSESSION if wp.0 != 0 => {
-                with_app(|a| a.save_history_now());
+                with_app(|a| {
+                    a.charge_sleep.shutdown();
+                    a.save_history_now();
+                });
                 LRESULT(0)
             }
             WM_POWERBROADCAST if wp.0 == PBT_APMSUSPEND => {
-                with_app(|a| a.save_history_now());
+                with_app(|a| {
+                    a.charge_suspended = true;
+                    a.charge_resume = false;
+                    let _ = KillTimer(Some(hwnd), TIMER_CHARGE_RESUME);
+                    a.save_history_now();
+                });
                 LRESULT(1)
             }
             WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC => {
                 if refresh_on_change() {
                     SetTimer(Some(hwnd), TIMER_DEVCHANGE, 5000, None);
                 }
+                with_app(|a| a.charge_resume());
                 LRESULT(1)
             }
             WM_TIMECHANGE => {
@@ -7981,6 +8066,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             WM_DESTROY => {
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(hwnd), N9_HOTKEY_ID);
                 with_app(|a| {
+                    a.charge_sleep.shutdown();
                     a.save_history_now();
                     a.end_notify();
                     if !a.strip.0.is_null() {
@@ -8320,6 +8406,7 @@ fn main() {
         let _ = RegisterDeviceNotificationW(HANDLE(main.0), &mut filter as *mut _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE);
         with_app(|a| {
             a.main = main;
+            a.charge_sleep.initialize(!already_running && std::env::var_os("BH_REG_ROOT").is_none() && std::env::var_os("BH_DEMO").is_none());
             a.taskbar_created = taskbar_created;
             if RegisterShellHookWindow(main).as_bool() {
                 a.shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));

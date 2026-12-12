@@ -254,6 +254,13 @@ pub fn poll(ctx: &mut PollContext) {
     if receiver_present || cable_present {
         let mut cached = *LAST.lock().unwrap_or_else(|e| e.into_inner());
         let picked = choose_reading(receiver_present, cable_present, receiver, cable, cached);
+        let charge_reported = picked.is_some_and(|s| {
+            let answered = match s.source {
+                Source::Receiver => receiver.is_some(),
+                Source::Cable => cable.is_some(),
+            };
+            answered && cached.is_none_or(|previous| previous.at != s.at)
+        });
         cached = picked;
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = cached;
         let hw = if receiver_present { (RECEIVER_VID, PID) } else { (CABLE_VID, PID) };
@@ -267,6 +274,7 @@ pub fn poll(ctx: &mut PollContext) {
             connected: picked.is_some(),
             percent: picked.map(|s| s.level).unwrap_or(-1),
             charging: picked.is_some_and(|s| s.charging),
+            charge_reported,
             ..Default::default()
         };
         ctx.add(s, RECEIVER_VID, PID);

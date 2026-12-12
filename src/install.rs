@@ -266,6 +266,10 @@ impl Key {
         unsafe { RegDeleteValueW(self.0, &HSTRING::from(name)) == ERROR_SUCCESS }
     }
 
+    pub(crate) fn flush(&self) -> bool {
+        unsafe { RegFlushKey(self.0) == ERROR_SUCCESS }
+    }
+
     /// Names of the immediate subkeys (sorted).
     pub fn subkeys(&self) -> Vec<String> {
         let mut out = Vec::new();

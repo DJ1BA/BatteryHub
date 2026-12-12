@@ -168,7 +168,7 @@ impl Dongle {
     }
 }
 
-fn read(c: &HidColl, pid: u16) -> Option<(i32, bool)> {
+fn read(c: &HidColl, pid: u16) -> Option<(i32, Option<u8>)> {
     let d = HidDev::open(c)?;
     d.flush();
     let rid = if pid == 0x0552 { MACRONIX } else { YS_TECH };
@@ -185,7 +185,7 @@ fn read(c: &HidColl, pid: u16) -> Option<(i32, bool)> {
         return None;
     }
     let level = g.get(BATTERY).filter(|&l| l <= 100);
-    let cable = g.get(CABLE) == Some(1);
+    let cable = g.get(CABLE);
     g.remote(false);
     level.map(|l| (l as i32, cable))
 }
@@ -207,7 +207,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match read(first, pid) {
-            Some((level, charging)) => DeviceStatus { percent: level, charging, ..base },
+            Some((level, charging)) => DeviceStatus { percent: level, charging: charging == Some(1), charge_reported: matches!(charging, Some(0 | 1)), ..base },
             None => DeviceStatus { connected: false, ..base },
         };
         ctx.add(s, VID, pid);

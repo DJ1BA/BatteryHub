@@ -66,6 +66,7 @@ pub struct Reading {
     pub mv: i32,
     pub charging: bool,
     pub full: bool,
+    pub charge_reported: bool,
 }
 
 // ---- Cloud Flight ------------------------------------------------------------------------------
@@ -101,7 +102,7 @@ pub fn flight_parse(r: &[u8]) -> Option<Reading> {
         return Some(Reading::default());
     }
     let charging = mv > FLIGHT_CHARGING_MV;
-    Some(Reading { on: true, percent: (!charging).then(|| flight_percent(mv)), mv, charging, full: false })
+    Some(Reading { on: true, percent: (!charging).then(|| flight_percent(mv)), mv, charging, ..Default::default() })
 }
 
 fn flight(c: &HidColl) -> Option<Reading> {
@@ -142,7 +143,7 @@ pub fn stinger_battery(r: &[u8]) -> Option<Reading> {
         0x05 => interpolate(mv, &STINGER_CHARGING_MV, &STINGER_PCT),
         _ => interpolate(mv, &STINGER_DISCHARGING_MV, &STINGER_PCT),
     };
-    Some(Reading { on: true, percent: Some(percent), mv, charging: code == 0x05, full: code == 0x06 })
+    Some(Reading { on: true, percent: Some(percent), mv, charging: code == 0x05, full: code == 0x06, charge_reported: true })
 }
 
 fn stinger(c: &HidColl, ps: bool) -> Option<Reading> {
@@ -213,7 +214,9 @@ fn alpha(c: &HidColl) -> Option<Reading> {
         return Some(Reading::default()); // headset not connected
     }
     let mut out = Reading { on: true, ..Default::default() };
-    out.charging = alpha_query(&d, ALPHA_CHARGING) == Some(0x01);
+    let charge = alpha_query(&d, ALPHA_CHARGING);
+    out.charging = charge == Some(1);
+    out.charge_reported = matches!(charge, Some(0 | 1));
     out.percent = alpha_query(&d, ALPHA_LEVEL).filter(|l| *l <= 100).map(|l| l as i32);
     Some(out)
 }
@@ -255,8 +258,8 @@ fn cloud2(c: &HidColl) -> Option<Reading> {
     };
     let mv = ((r[5] as i32) << 8) | r[6] as i32;
     let percent = (r[7] <= 100).then_some(r[7] as i32);
-    let charging = cloud2_query(&d, CLOUD2_CHARGING).is_some_and(|c| c[4] == 1);
-    Some(Reading { on: true, percent, mv, charging, full: false })
+    let charge = cloud2_query(&d, CLOUD2_CHARGING).map(|c| c[4]);
+    Some(Reading { on: true, percent, mv, charging: charge == Some(1), charge_reported: matches!(charge, Some(0 | 1)), ..Default::default() })
 }
 
 // ---- Polling -----------------------------------------------------------------------------------
@@ -293,7 +296,7 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = if r.on {
-            DeviceStatus { percent: r.percent.unwrap_or(-1), millivolts: r.mv, charging: r.charging, full: r.full, ..base }
+            DeviceStatus { percent: r.percent.unwrap_or(-1), millivolts: r.mv, charging: r.charging, full: r.full, charge_reported: r.charge_reported, ..base }
         } else {
             DeviceStatus { connected: false, ..base }
         };
@@ -337,7 +340,7 @@ mod tests {
         let mut r = pad(&[0xFF, 0x12, 0x05], 64);
         r[9] = 0x03;
         r[11..13].copy_from_slice(&3905u16.to_le_bytes());
-        assert_eq!(stinger_battery(&r), Some(Reading { on: true, percent: Some(70), mv: 3905, charging: false, full: false }));
+        assert_eq!(stinger_battery(&r), Some(Reading { on: true, percent: Some(70), mv: 3905, charging: false, full: false, charge_reported: true }));
         r[9] = 0x06;
         assert_eq!(stinger_battery(&r).map(|b| (b.percent, b.full)), Some((Some(100), true)));
         r[9] = 0x05;

@@ -178,6 +178,7 @@ pub fn poll(ctx: &mut PollContext) {
             via: "2.4 GHz receiver".into(),
             percent: level,
             charging,
+            charge_reported: true,
             hw: Some((vid, pid)),
             grace_sec: 1800,
             ..Default::default()

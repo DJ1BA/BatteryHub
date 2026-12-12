@@ -77,7 +77,7 @@ fn ask(d: &HidDev, cmd: u8) -> Option<Answer> {
 
 enum Reading {
     /// Level (None = not known yet), charging.
-    Battery(Option<i32>, bool),
+    Battery(Option<i32>, Option<u8>),
     Asleep,
 }
 
@@ -86,7 +86,10 @@ fn read(c: &HidColl) -> Option<Reading> {
     match ask(&d, CMD_STATUS)? {
         Answer::Asleep => Some(Reading::Asleep),
         Answer::Data(data) => {
-            let charging = matches!(ask(&d, CMD_CHARGING), Some(Answer::Data(ch)) if ch.first() == Some(&1));
+            let charging = match ask(&d, CMD_CHARGING) {
+                Some(Answer::Data(ch)) => ch.first().copied(),
+                _ => None,
+            };
             Some(Reading::Battery(level(&data), charging))
         }
     }
@@ -112,7 +115,12 @@ pub fn poll(ctx: &mut PollContext) {
             ..Default::default()
         };
         let s = match colls.iter().find_map(read) {
-            Some(Reading::Battery(level, charging)) => DeviceStatus { percent: level.unwrap_or(-1), charging: charging || cable, ..base },
+            Some(Reading::Battery(level, charging)) => DeviceStatus {
+                percent: level.unwrap_or(-1),
+                charging: charging == Some(1) || cable,
+                charge_reported: matches!(charging, Some(0 | 1)),
+                ..base
+            },
             Some(Reading::Asleep) => DeviceStatus { asleep: true, ..base },
             None => DeviceStatus { connected: false, ..base },
         };

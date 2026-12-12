@@ -236,6 +236,7 @@ pub fn poll(ctx: &mut PollContext) {
             via: if prod.cable { "USB cable" } else { "2.4 GHz receiver" }.into(),
             percent: level,
             charging,
+            charge_reported: true,
             millivolts: mv,
             hw: Some(presence_anchor(ctx, prod, vid, pid)),
             grace_sec: 1800,

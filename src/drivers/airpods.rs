@@ -158,12 +158,17 @@ const SIDE_KEEP_SECS: u64 = 60;
 const RSSI_SPREAD: i32 = 15;
 
 /// The state of one device from its recent messages (see the module docs).
-fn pick(dev: &AppleDevice) -> Option<Advert> {
+fn pick(dev: &AppleDevice, since: Option<Instant>) -> Option<Advert> {
     let max_age = if dev.connected { 300 } else { 90 };
     let min_rssi = if dev.connected { -90 } else { -80 };
     let m = adverts().lock().ok()?;
     let mine: Vec<Advert> =
-        m.values().filter(|a| (dev.pid == 0 || a.model == dev.pid) && a.at.elapsed().as_secs() <= max_age && a.rssi >= min_rssi).copied().collect();
+        m.values().filter(|a| {
+            (dev.pid == 0 || a.model == dev.pid)
+                && a.at.elapsed().as_secs() <= max_age
+                && a.rssi >= min_rssi
+                && since.is_none_or(|since| a.at >= since)
+        }).copied().collect();
     combine(&mine, Instant::now())
 }
 
@@ -208,7 +213,8 @@ pub fn poll(ctx: &mut PollContext) {
     // Every read starts listening again: wait (up to 5 s) for a message heard since then, so a bud
     // just taken out of the case is not shown as charging from an older message. In the ear the
     // buds can be quieter than the 1-2 s interval of an open case.
-    if let Some(since) = ble::listening_since() {
+    let since = ble::listening_since();
+    if let Some(since) = since {
         for _ in 0..25 {
             if devices.iter().all(|d| heard_since(d, since)) {
                 break;
@@ -221,7 +227,7 @@ pub fn poll(ctx: &mut PollContext) {
         if d.pid != 0 && !d.connected && used_pid.contains(&d.pid) {
             continue;
         }
-        let Some(a) = pick(d) else { continue };
+        let Some(a) = pick(d, None) else { continue };
         if d.pid != 0 {
             used_pid.insert(d.pid);
         }
@@ -253,6 +259,17 @@ pub fn poll(ctx: &mut PollContext) {
             let z = |c: bool| if c { "⚡" } else { "" };
             s.detail = format!("L {}{}  R {}{}  case {}{}", pct(a.left), z(a.left_chg), pct(a.right), z(a.right_chg), pct(a.case), z(a.case_chg));
         }
+        // The dashboard may combine cached sides. The rule only uses a state that can be
+        // reproduced from broadcasts heard during this poll.
+        s.charge_reported = since.and_then(|since| pick(d, Some(since))).is_some_and(|fresh| {
+            let level = if fresh.single {
+                (fresh.left, fresh.left_chg)
+            } else {
+                crate::device::Buds { left: fresh.left, right: fresh.right, left_charging: fresh.left_chg, right_charging: fresh.right_chg, case: None }
+                    .weaker().unwrap_or((fresh.case, fresh.case_chg))
+            };
+            level.0 >= 0 && level == (s.percent, s.charging)
+        });
         ctx.out.push(s);
     }
 }

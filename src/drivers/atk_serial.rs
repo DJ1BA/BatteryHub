@@ -678,6 +678,11 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
                     hw: Some(hw),
                     percent: st.level,
                     charging: st.charging,
+                    charge_reported: match st.source {
+                        Source::Receiver => receiver.is_some(),
+                        Source::Cable => cable.is_some(),
+                        Source::Tray => false,
+                    } && !held,
                     level_text: if st.level < 0 && st.charging { crate::i18n::tr("charging") } else { String::new() },
                     measured_at: (st.level >= 0).then(|| crate::history::now_secs().saturating_sub(st.at.elapsed().as_secs())),
                     measurement_held: held,

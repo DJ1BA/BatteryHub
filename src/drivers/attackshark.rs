@@ -149,11 +149,13 @@ pub fn poll(ctx: &mut PollContext) {
         let s = match found {
             // KP 8K receiver: state 02 is "fully charged", shown as 100 %.
             Some(((_, ON_POWER), model)) if pid == RECEIVER_8K => {
-                DeviceStatus { percent: 100, full: true, charging: true, detail: "fully charged".into(), ..base(pid, Some(model)) }
+                DeviceStatus { percent: 100, full: true, charging: true, charge_reported: true, detail: "fully charged".into(), ..base(pid, Some(model)) }
             }
             Some(((level, state), model)) => DeviceStatus {
                 percent: percent(pid, model, level),
                 charging: state == CHARGING,
+                charge_reported: matches!(state, ON_BATTERY | CHARGING) || (state == ON_POWER && percent(pid, model, level) == 100),
+                full: state == ON_POWER && percent(pid, model, level) == 100,
                 detail: match state {
                     ON_BATTERY => String::new(),
                     ON_POWER => "on power".into(),

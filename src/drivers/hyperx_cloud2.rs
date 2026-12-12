@@ -44,10 +44,10 @@ fn ask(d: &HidDev, cmd: u8) -> Option<Vec<u8>> {
     None
 }
 
-fn read(c: &HidColl) -> Option<(i32, bool)> {
+fn read(c: &HidColl) -> Option<(i32, Option<u8>)> {
     let d = HidDev::open(c)?;
     let level = ask(&d, LEVEL).map(|r| r[7]).filter(|&l| l <= 100)?;
-    let charging = ask(&d, CHARGING).is_some_and(|r| r[4] == 1);
+    let charging = ask(&d, CHARGING).map(|r| r[4]);
     Some((level as i32, charging))
 }
 
@@ -72,7 +72,7 @@ pub fn poll(ctx: &mut PollContext) {
     let mut colls = colls;
     colls.sort_by_key(|c| c.page() < 0xFF00);
     let s = match colls.iter().find_map(read) {
-        Some((level, charging)) => DeviceStatus { percent: level, charging, ..base },
+        Some((level, charging)) => DeviceStatus { percent: level, charging: charging == Some(1), charge_reported: matches!(charging, Some(0 | 1)), ..base },
         None => DeviceStatus { connected: false, ..base },
     };
     ctx.add(s, VID, PID);

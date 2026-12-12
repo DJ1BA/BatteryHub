@@ -7,6 +7,7 @@ pub mod audio_out;
 pub mod backup;
 pub mod ble;
 pub mod cardfx;
+pub mod charge_sleep;
 pub mod custom_icon;
 pub mod dashboard;
 pub mod device;

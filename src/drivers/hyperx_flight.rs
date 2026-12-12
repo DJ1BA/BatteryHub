@@ -170,7 +170,8 @@ pub fn poll(ctx: &mut PollContext) {
         let Some(c) = ctx.find(vid, pid, |c| c.page() >= 0xFF00 && c.usage() == 0x0303 && c.in_len() == 20 && c.out_len() == 20).into_iter().next() else {
             continue;
         };
-        let reading = match recent(pid) {
+        let cached = if ctx.fresh_power { None } else { recent(pid) };
+        let reading = match cached {
             Some(r) => Some(r),
             None => {
                 let Some(d) = HidDev::open(&c) else { continue };
@@ -179,7 +180,10 @@ pub fn poll(ctx: &mut PollContext) {
                 r
             }
         };
-        ctx.add(status(pid, reading), vid, pid);
+        let mut status = status(pid, reading);
+        status.charge_reported = reading.is_some();
+        status.charge_cached = cached.is_some();
+        ctx.add(status, vid, pid);
     }
 }
 

@@ -60,6 +60,7 @@ fn arctis9(d: &HidDev, pid: u16) -> Option<DeviceStatus> {
     let mut s = headset(pid, "SteelSeries Arctis 9");
     s.percent = map_to_100(r[3] as i32, 0x64, 0x9A);
     s.charging = r[4] == 0x01;
+    s.charge_reported = true;
     Some(s)
 }
 
@@ -97,6 +98,7 @@ fn decode_nova_pro_wireless(pid: u16, r: &[u8]) -> DeviceStatus {
     let mut s = headset(pid, "SteelSeries Arctis Nova Pro Wireless");
     s.connected = r[15] != 0x01;
     s.charging = r[15] == 0x02;
+    s.charge_reported = true;
     if s.connected {
         s.percent = map_to_100(r[6] as i32, 0, 8);
     }
@@ -115,6 +117,7 @@ fn decode_nova_pro_omni(pid: u16, r: &[u8]) -> DeviceStatus {
     let mut s = headset(pid, if pid == 0x2290 { "SteelSeries Arctis Nova Pro Omni" } else { "SteelSeries Arctis Nova Elite" });
     s.connected = r[14] == 0x08 && r[15] != 0x01;
     s.charging = r[15] == 0x02;
+    s.charge_reported = true;
     s.percent = if s.connected { r[6].min(99) as i32 } else { -1 };
     if s.percent == 99 {
         s.percent = 100;
@@ -137,12 +140,14 @@ fn decode_nova(pid: u16, r: &[u8]) -> DeviceStatus {
         s.connected = r[1] != 0x01;
         s.percent = map_to_100(r[2] as i32, 0, 4);
         s.charging = r[3] == 0x01;
+        s.charge_reported = true;
     } else if [0x2269, 0x226D, 0x2232, 0x2253].contains(&pid) {
         let nova5 = [0x2232, 0x2253].contains(&pid);
         s = headset(pid, if nova5 { "SteelSeries Arctis Nova 5" } else { "SteelSeries Arctis Nova 3P Wireless" });
         s.connected = r[1] != 0x02;
         s.percent = clamp100(r[3] as i32);
         s.charging = r[4] == 0x01;
+        s.charge_reported = true;
     } else if pid == 0x230A || pid == 0x2317 {
         // Arctis GameBuds: lowest of the buds that are out of the case.
         s = headset(pid, if pid == 0x2317 { "SteelSeries Arctis GameBuds X" } else { "SteelSeries Arctis GameBuds" });
@@ -164,6 +169,7 @@ fn decode_nova(pid: u16, r: &[u8]) -> DeviceStatus {
         s = headset(pid, "SteelSeries Arctis Nova 7");
         s.connected = r[3] != 0x00;
         s.charging = r[3] == 0x01 || r[3] == 0x02;
+        s.charge_reported = true;
         s.percent = if discrete { map_to_100(r[2] as i32, 0, 4) } else { clamp100(r[2] as i32) };
     }
     if !s.connected {
@@ -340,12 +346,14 @@ fn aerox(d: &HidDev, pid: u16) -> Option<DeviceStatus> {
     s.grace_sec = 1800;
     if m.percent {
         s.charging = r[1] != 0;
+        s.charge_reported = true;
         if r[2] <= 100 {
             s.percent = r[2] as i32;
         }
     } else if r[1] & 0x7F <= 21 {
         s.percent = ((r[1] & 0x7F) as i32 - 1) * 5;
         s.charging = r[1] & 0x80 != 0;
+        s.charge_reported = true;
     }
     Some(s)
 }
@@ -367,6 +375,7 @@ fn rival(d: &HidDev, pid: u16) -> Option<DeviceStatus> {
     }
     s.percent = clamp100(r[0] as i32);
     s.charging = r[2] != 0;
+    s.charge_reported = true;
     Some(s)
 }
 

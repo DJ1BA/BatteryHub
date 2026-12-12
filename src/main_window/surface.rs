@@ -377,11 +377,15 @@ fn build_layout(state: &State, width: i32, height: i32) -> Layout {
         }
         SEC_RULES => {
             page.heading(&tr("Automation"));
-            page.note(tr("Switch headset presets when apps start, take focus, or exit."));
+            page.tabs(&[(TAB_PRESET_RULES, tr("Headset presets"), !state.charge_rule_tab), (TAB_CHARGE_RULE, tr("Charging rules"), state.charge_rule_tab)]);
+            if !state.charge_rule_tab {
+                page.note(tr("Switch headset presets when apps start, take focus, or exit."));
+            }
+            viewport.y = page.y + 8;
+            viewport.h = (height - viewport.y).max(0);
+            nav.append(&mut page.items);
+            page.y += 8;
             if state.pane_docked {
-                viewport.y = page.y + 8;
-                viewport.h = (height - viewport.y).max(0);
-                nav.append(&mut page.items);
                 return Layout {
                     nav: nav.into(),
                     nav_width,
@@ -395,15 +399,27 @@ fn build_layout(state: &State, width: i32, height: i32) -> Layout {
                     name_tips: Rc::default(),
                 };
             }
-            page.card(None, |p| {
-                p.toggle(IDC_RULES_ENABLED, tr("Automatic switching"));
-                p.toggle(IDC_RULES_PAUSE, tr("Pause automation"));
-                p.line(37, Kind::Value, p.text(IDC_RULES_ACTIVE), None);
-            });
-            page.card(None, |p| {
-                p.note(tr("Rules switch the headset preset while a game runs. Multiple apps, focus and priority are edited in the preset editor."));
-                p.actions(&[(IDC_RULES_EDIT, tr("Edit presets and games..."), true)]);
-            });
+            if state.charge_rule_tab {
+                page.card(Some(tr("Quick sleep while charging")), |p| {
+                    p.note(tr("Temporarily uses these Windows idle timers while the device is charging. Applies to AC power only."));
+                    p.selector(IDC_CHARGE_RULE_DEVICE, tr("Device"));
+                    p.toggle(IDC_CHARGE_RULE_ENABLED, tr("Enable rule"));
+                    p.note(p.text(IDC_CHARGE_RULE_STATUS));
+                    p.selector(IDC_CHARGE_RULE_SLEEP, tr("Sleep after"));
+                    p.selector(IDC_CHARGE_RULE_HIBERNATE, tr("Hibernate after"));
+                    p.note(p.text(IDC_CHARGE_RULE_HIBERNATE_NOTE));
+                });
+            } else {
+                page.card(None, |p| {
+                    p.toggle(IDC_RULES_ENABLED, tr("Automatic switching"));
+                    p.toggle(IDC_RULES_PAUSE, tr("Pause automation"));
+                    p.line(37, Kind::Value, p.text(IDC_RULES_ACTIVE), None);
+                });
+                page.card(None, |p| {
+                    p.note(tr("Rules switch the headset preset while a game runs. Multiple apps, focus and priority are edited in the preset editor."));
+                    p.actions(&[(IDC_RULES_EDIT, tr("Edit presets and games..."), true)]);
+                });
+            }
         }
         SEC_HELP => {
             page.heading(&tr("Help"));

@@ -77,6 +77,7 @@ pub fn poll(ctx: &mut PollContext) {
                 via: "USB base station".into(),
                 percent,
                 charging,
+                charge_reported: true,
                 grace_sec: 1800,
                 ..Default::default()
             },
