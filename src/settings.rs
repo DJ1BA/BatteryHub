@@ -1245,3 +1245,49 @@ mod tests {
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_RESET_HISTORY), Some((0, DeviceAction::ResetHistory)));
     }
 }
+/// Device icon and charge size in the BatteryHub taskbar strip. Explorer controls the tray icons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum WidgetSize {
+    Small = 80,
+    #[default]
+    Normal = 100,
+    Large = 115,
+}
+
+impl WidgetSize {
+    pub const KEY: &str = "WidgetSizePercent";
+    pub const ALL: [Self; 3] = [Self::Small, Self::Normal, Self::Large];
+
+    pub fn from_setting(value: Option<u32>) -> Self {
+        Self::ALL.into_iter().find(|&size| Some(size as u32) == value).unwrap_or_default()
+    }
+
+    pub fn scale(self) -> f32 {
+        self as u32 as f32 / 100.0
+    }
+}
+
+/// Distance between device groups, in logical pixels at 100% Windows scaling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum WidgetSpacing {
+    Narrow = 6,
+    #[default]
+    Normal = 14,
+    Wide = 24,
+}
+
+impl WidgetSpacing {
+    pub const KEY: &str = "WidgetSpacing";
+    pub const ALL: [Self; 3] = [Self::Narrow, Self::Normal, Self::Wide];
+
+    pub fn from_setting(value: Option<u32>) -> Self {
+        Self::ALL.into_iter().find(|&spacing| Some(spacing as u32) == value).unwrap_or_default()
+    }
+
+    pub fn pixels(self, dpi_scale: f32, vertical: bool) -> i32 {
+        let gap = if vertical && self == Self::Normal { 12 } else { self as u32 };
+        (gap as f32 * dpi_scale).round() as i32
+    }
+}

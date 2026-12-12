@@ -4,7 +4,7 @@
 //! removes is logged with its full path (%TEMP%\BatteryHub-Setup.log).
 //!
 //! Command line: /install | /update | /uninstall, /S (silent), /autostart=yes|no,
-//! /desktop=yes|no, /nolaunch, /nonotify (no "Update finished" message from the updated program),
+//! /desktop=yes|no, /language=<code|system> (first install), /nolaunch, /nonotify,
 //! /purge (uninstall: also remove settings and battery history), /versions (open the version list).
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -26,6 +26,7 @@ pub struct Opts {
     pub silent: bool,
     pub autostart: Option<bool>,
     pub desktop: Option<bool>,
+    pub language: Option<String>,
     pub launch: bool,
     pub notify: bool,
     pub purge: bool,
@@ -48,6 +49,14 @@ pub fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
             "/nonotify" | "--no-notify" => o.notify = false,
             "/purge" => o.purge = true,
             "/versions" => o.versions = true,
+            arg if arg.starts_with("/language=") => {
+                let code = &arg["/language=".len()..];
+                o.language = if code == "system" {
+                    Some(String::new())
+                } else {
+                    batteryhub::i18n::available().into_iter().map(|(value, _)| value).find(|value| value.eq_ignore_ascii_case(code))
+                };
+            }
             _ => {}
         }
     }
@@ -119,13 +128,14 @@ pub fn plan_for(installed: bool, version: Option<&str>, this: &str) -> Plan {
 }
 
 /// What the user chose (or the defaults for silent mode and updates).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Choices {
     pub desktop: bool,
     pub start_menu: bool,
     pub autostart: bool,
     pub launch: bool,
     pub notify: bool,
+    pub language: Option<String>,
 }
 
 /// Defaults: an existing installation keeps its shortcuts and autostart as they are; a new one
@@ -137,6 +147,7 @@ pub fn default_choices(st: &State, o: &Opts) -> Choices {
         autostart: o.autostart.unwrap_or(if st.installed { st.autostart } else { true }),
         launch: o.launch,
         notify: o.notify,
+        language: o.language.clone().filter(|_| !st.installed),
     }
 }
 
@@ -344,11 +355,14 @@ pub fn install(ed: &Edition, payload: &[u8], log: &Log, st: &State, c: &Choices,
     progress(0.93, "Setting up autostart");
     set_autostart(ed, log, &exe, c.autostart, &mut created);
 
-    // A new installation (not an update): the program says once that it is free.
-    if !st.installed
-        && let Some(k) = inst::create(HKCU, ed.settings_key)
-    {
-        k.set_string("FreeNotice", "1");
+    if let Some(key) = inst::open(HKCU, ed.settings_key, true) {
+        key.delete_value("FreeNotice"); // Older setups could leave a pending welcome notification.
+        if !st.installed
+            && let Some(language) = c.language.as_deref()
+            && !key.set_string("Language", language)
+        {
+            log.error("Could not save the selected application language.");
+        }
     }
     if c.launch || was_running {
         progress(0.97, "Starting BatteryHub");
@@ -379,6 +393,9 @@ pub fn install_release(log: &Log, r: &batteryhub::update::Release, c: &Choices, 
         vec!["/install".to_string(), "/S".into(), format!("/autostart={}", yes(c.autostart)), format!("/desktop={}", yes(c.desktop)), "/nonotify".into()];
     if !c.launch {
         args.push("/nolaunch".into());
+    }
+    if let Some(language) = c.language.as_deref() {
+        args.push(format!("/language={}", if language.is_empty() { "system" } else { language }));
     }
     log.info(format!("{} {}", setup.path.display(), args.join(" ")));
     let path = setup.path.clone();
@@ -700,7 +717,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ 0.3.2 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         let k = inst::create(HKCU, ed.settings_key).unwrap();
@@ -737,7 +754,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ 0.3.3 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         let k = inst::create(HKCU, ed.settings_key).unwrap();
@@ -786,7 +803,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ 0.3.6 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         let k = inst::create(HKCU, ed.settings_key).unwrap();
@@ -833,7 +850,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ old local 1.9.1 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         let v2 = "2\n1\t1\t2\t2\n1\tFPS Games\t-5,-4,-3,-2,-1,0,1,2,1,0\n2\tMain\t2,2,1,0,-1,0,1,1,0,0\nRainbowSix.exe";
@@ -886,7 +903,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &payload, &log, &read_state(&ed), &c, &none).unwrap();
         let st = read_state(&ed);
@@ -921,7 +938,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ 0.3.1 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         let k = inst::create(HKCU, ed.settings_key).unwrap();
@@ -965,7 +982,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ 0.3.0 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         // Pretend the previous candidate: its number in the registry (test payload has no PE version).
@@ -1023,6 +1040,11 @@ mod tests {
         let had = State { installed: true, desktop: false, autostart: true, ..fresh.clone() };
         let c = default_choices(&had, &parse_opts(std::iter::empty()));
         assert!(c.autostart && !c.desktop);
+        let language = parse_opts(["/language=ZH-cn"].map(str::to_owned).into_iter());
+        assert_eq!(default_choices(&fresh, &language).language.as_deref(), Some("zh-CN"));
+        assert_eq!(default_choices(&had, &language).language, None);
+        assert_eq!(parse_opts(["/language=system".to_owned()].into_iter()).language.as_deref(), Some(""));
+        assert_eq!(parse_opts(["/language=invalid".to_owned()].into_iter()).language, None);
         // Uninstall keeps settings and history unless asked.
         assert!(!parse_opts(["/uninstall", "/S"].iter().map(|s| s.to_string())).purge);
     }
@@ -1065,7 +1087,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
         cleanup(&ed);
         install(&ed, &b"MZ old local build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
         // Pretend the previous local build: its number in the registry (no PE version resource).
@@ -1114,7 +1136,7 @@ mod tests {
         };
         let log = Log::new("test", None);
         let none = |_: f32, _: &str| {};
-        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false };
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: Some("ru".into()) };
         let payload_a = b"MZ first build".repeat(1000);
         let st = read_state(&ed);
         assert_eq!(plan(&st), Plan::Install);
@@ -1124,6 +1146,11 @@ mod tests {
         assert_eq!(std::fs::read(&st.exe).unwrap(), payload_a);
         assert_eq!(st.version.as_deref(), Some(inst::VERSION));
         assert_eq!(plan(&st), Plan::Reinstall);
+        let preferences = inst::open(HKCU, ed.settings_key, true).unwrap();
+        assert_eq!(preferences.get("Language").as_deref(), Some("ru"));
+        assert!(preferences.get("FreeNotice").is_none());
+        preferences.set_string("FreeNotice", "1");
+        drop(preferences);
         let apps = inst::open(HKCU, &apps_key(&ed), false).unwrap();
         assert_eq!(apps.get("DisplayVersion").as_deref(), Some(inst::VERSION));
         assert!(apps.get("UninstallString").unwrap().contains(SETUP_COPY));
@@ -1135,7 +1162,12 @@ mod tests {
         batteryhub::history::write_atomic(&data.join("History.bin"), b"BHH2").unwrap();
         // Reinstall with a new build: replaced in place, still one Settings > Apps entry.
         let payload_b = b"MZ second build".repeat(1000);
-        install(&ed, &payload_b, &log, &st, &c, &none).unwrap();
+        let attempted_change = Choices { language: Some("en".into()), ..c.clone() };
+        install(&ed, &payload_b, &log, &st, &attempted_change, &none).unwrap();
+        let preferences = inst::open(HKCU, ed.settings_key, false).unwrap();
+        assert_eq!(preferences.get("Language").as_deref(), Some("ru"));
+        assert!(preferences.get("FreeNotice").is_none());
+        drop(preferences);
         assert_eq!(std::fs::read(&st.exe).unwrap(), payload_b);
         let entries = inst::open(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", false)
             .map(|k| {

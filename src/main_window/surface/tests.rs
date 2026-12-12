@@ -122,6 +122,20 @@ fn taskbar_only_appearance_is_restored_after_switching_from_notification_icons()
 }
 
 #[test]
+fn widget_layout_settings_are_visible_without_expanding_appearance() {
+    let mut state = sample();
+    state.stab = STAB_WIDGET;
+    for (id, label) in [(IDC_WIDGET_SIZE, "Normal (100%)"), (IDC_WIDGET_SPACING, "Normal spacing")] {
+        state.choices.insert(id, Choice { selected: 0, labels: vec![label.into()] });
+    }
+    state.choices.insert(IDC_WIDGET_MODE, Choice { selected: 0, labels: vec!["Widget".into(), "Icons".into()] });
+    let show = |state: &State, action| build_layout(state, 704, 396).controls().any(|(id, _, _)| id == Action::Command(action));
+    assert!(show(&state, IDC_WIDGET_SIZE) && show(&state, IDC_WIDGET_SPACING));
+    state.choices.get_mut(&IDC_WIDGET_MODE).unwrap().selected = 1;
+    assert!(!show(&state, IDC_WIDGET_SIZE) && !show(&state, IDC_WIDGET_SPACING));
+}
+
+#[test]
 fn settings_pane_is_a_child_and_back_restores_the_parent_page() {
     let owner = preview_window();
     send(owner, WM_COMMAND, SEC_SETTINGS as usize, 0);

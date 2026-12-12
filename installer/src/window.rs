@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 
 use batteryhub::gui::{self, Buffer, Face, Fonts, Hits, Theme, Tween, rect};
+use batteryhub::i18n::{self, tr};
 use batteryhub::install::{self as inst, Edition, Level, Log};
 use batteryhub::ui::rgb;
 use batteryhub::update::Release;
@@ -14,7 +15,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN, VK_TAB};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -41,6 +42,7 @@ const ID_AUTOSTART: u32 = 11;
 const ID_LAUNCH: u32 = 12;
 const ID_PURGE: u32 = 13;
 const ID_CONFIRM_UNINSTALL: u32 = 14;
+const ID_LANGUAGE: u32 = 15;
 const ID_RELEASE: u32 = 100; // + index
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -77,6 +79,9 @@ struct Ui {
     tracking: bool,
     st: State,
     choices: Choices,
+    previous_language: String,
+    language_options: Vec<(String, String)>,
+    language_focus: bool,
     purge: bool,
     /// Progress page.
     title: String,
@@ -161,7 +166,7 @@ impl Ui {
     }
 
     fn start_install(&mut self, release: Option<Release>) {
-        let (ed, payload, st, c, h) = (self.ed, self.payload, self.st.clone(), self.choices, self.hwnd.0 as usize);
+        let (ed, payload, st, c, h) = (self.ed, self.payload, self.st.clone(), self.choices.clone(), self.hwnd.0 as usize);
         self.title = match (&release, setup::plan(&st)) {
             (Some(r), _) => format!("Installing BatteryHub v{}", inst::label_of(&r.version).trim_start_matches('v')),
             (None, Plan::Install) => format!("Installing BatteryHub {}", self.version_label()),
@@ -276,6 +281,7 @@ impl Ui {
             (Page::Home, ID_DESKTOP) => self.choices.desktop = !self.choices.desktop,
             (Page::Home, ID_AUTOSTART) => self.choices.autostart = !self.choices.autostart,
             (Page::Home, ID_LAUNCH) => self.choices.launch = !self.choices.launch,
+            (Page::Home, ID_LANGUAGE) if !self.st.installed => self.choose_language(),
             (Page::Versions | Page::Uninstall, ID_BACK) => self.go(Page::Home),
             (Page::Versions, id) if id >= ID_RELEASE => {
                 if let Some(Ok(list)) = &self.releases
@@ -302,6 +308,24 @@ impl Ui {
             _ => {}
         }
         self.invalidate();
+    }
+
+    fn language_index(&self) -> usize {
+        let choice = self.choices.language.as_deref().unwrap_or(&self.previous_language);
+        self.language_options.iter().position(|(code, _)| code.eq_ignore_ascii_case(choice)).map_or(0, |index| index + 1)
+    }
+
+    fn choose_language(&mut self) {
+        let Some(bounds) = self.hits.rect_of(ID_LANGUAGE) else { return };
+        let mut at = POINT { x: bounds.left, y: bounds.bottom };
+        unsafe { let _ = ClientToScreen(self.hwnd, &mut at); }
+        let mut labels = vec![tr("Like Windows")];
+        labels.extend(self.language_options.iter().map(|(_, label)| label.clone()));
+        if let Some(selected) = batteryhub::ui::popup_choice(self.hwnd, &labels, self.language_index(), at, !batteryhub::ui::taskbar_is_light()) {
+            let code = selected.checked_sub(1).map(|index| self.language_options[index].0.clone()).unwrap_or_default();
+            i18n::set_language(&code);
+            self.choices.language = Some(code);
+        }
     }
 
     // ---- painting ------------------------------------------------------------------------------
@@ -437,14 +461,24 @@ impl Ui {
         y += card_h + self.px(20.0);
         // Options.
         let cw = w - 2 * p - self.px(40.0);
-        let c = self.choices;
+        let c = self.choices.clone();
         self.checkbox(b, p + self.px(4.0), y, cw, "Desktop shortcut (a Start menu shortcut is always made)", c.desktop, ID_DESKTOP);
         y += self.px(32.0);
         self.checkbox(b, p + self.px(4.0), y, cw, "Start automatically when I sign in to Windows", c.autostart, ID_AUTOSTART);
         y += self.px(32.0);
         self.checkbox(b, p + self.px(4.0), y, cw, "Start BatteryHub when setup is done", c.launch, ID_LAUNCH);
-        let _ = y;
-        let _ = h;
+        if !st.installed {
+            let y = y + self.px(36.0);
+            let width = self.px(226.0);
+            let r = rect(w - p - width, y, width, self.px(34.0));
+            b.text(&tr("Application language"), nf, t.text, rect(p + self.px(4.0), y, r.left - p - self.px(18.0), self.px(34.0)),
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            let selection = self.language_index().checked_sub(1).map(|index| self.language_options[index].1.clone()).unwrap_or_else(|| tr("Like Windows"));
+            self.btn(b, r, &format!("{selection}  ▾"), false, ID_LANGUAGE, true);
+            if self.language_focus {
+                b.rrect((r.left + self.px(4.0)) as f32, (r.top + self.px(8.0)) as f32, self.px(2.0) as f32, self.px(18.0) as f32, self.s, t.accent, 1.0);
+            }
+        }
         // Footer: other versions and uninstall on the left, the main action on the right.
         let fy = self.footer_y(h) + dy;
         let mut x = p - self.px(8.0);
@@ -748,13 +782,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_KEYDOWN => {
-                if wp.0 == VK_ESCAPE.0 as usize {
+                if wp.0 == VK_TAB.0 as usize {
+                    with(|u| {
+                        if u.page == Page::Home && !u.st.installed {
+                            u.language_focus = !u.language_focus;
+                            u.invalidate();
+                        }
+                    });
+                } else if wp.0 == VK_ESCAPE.0 as usize {
                     with(|u| match u.page {
                         Page::Versions | Page::Uninstall => u.go(Page::Home),
                         _ => u.click(ID_CLOSE),
                     });
                 } else if wp.0 == VK_RETURN.0 as usize {
                     with(|u| match u.page {
+                        Page::Home if u.language_focus && !u.st.installed => u.click(ID_LANGUAGE),
                         Page::Home => u.click(ID_PRIMARY),
                         Page::Done => u.click(ID_CLOSE),
                         _ => {}
@@ -833,6 +875,8 @@ pub fn run(ed: Edition, payload: &'static [u8], o: &Opts) -> i32 {
         gui::style_frame(hwnd, &theme);
         let st = setup::read_state(&ed);
         let choices = setup::default_choices(&st, o);
+        let previous_language = inst::open(inst::HKCU, ed.settings_key, false).and_then(|key| key.get("Language")).unwrap_or_default();
+        i18n::set_language(choices.language.as_deref().unwrap_or(&previous_language));
         let ui = Ui {
             hwnd,
             ed,
@@ -849,6 +893,9 @@ pub fn run(ed: Edition, payload: &'static [u8], o: &Opts) -> i32 {
             tracking: false,
             st,
             choices,
+            previous_language,
+            language_options: i18n::available(),
+            language_focus: false,
             purge: o.purge,
             title: String::new(),
             step: String::new(),
@@ -871,7 +918,7 @@ pub fn run(ed: Edition, payload: &'static [u8], o: &Opts) -> i32 {
             Some(setup::Action::Uninstall) if u.st.installed => {
                 u.page = Page::Uninstall;
             }
-            Some(setup::Action::Install | setup::Action::Update) => u.start_install(None),
+            Some(setup::Action::Install | setup::Action::Update) if u.st.installed || o.language.is_some() => u.start_install(None),
             _ if o.versions => u.load_releases(),
             _ => {}
         });

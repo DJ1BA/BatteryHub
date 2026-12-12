@@ -69,6 +69,8 @@ const IDC_STACKED: i32 = 135;
 const IDC_RING: i32 = 136;
 const IDC_CHARGE_ANIM: i32 = 137;
 const IDC_CONN_ICONS: i32 = 138;
+const IDC_WIDGET_SIZE: i32 = 139;
+const IDC_WIDGET_SPACING: i32 = 151;
 // Update.
 const IDC_CUR_VERSION: i32 = 140;
 const IDC_SOURCE: i32 = 141;
@@ -423,6 +425,14 @@ pub fn show(section: i32) {
     show_window(section, true);
 }
 
+pub fn show_widget_settings() {
+    show_window(SEC_SETTINGS, false);
+    let h = wnd();
+    if !h.is_invalid() {
+        unsafe { SendMessageW(h, WM_COMMAND, Some(WPARAM(STAB_WIDGET as usize)), None) };
+    }
+}
+
 pub fn ensure_open() {
     show_window(SEC_OVERVIEW, false);
 }
@@ -500,12 +510,24 @@ fn fill_choices() {
     let intervals = INTERVALS.iter().map(|m| if *m < 60 { trf("{n} min", &[("n", &m.to_string())]) } else { tr("1 hour") }).collect();
     let interval = dword("RefreshMinutes").unwrap_or(1);
     let mode = usize::from(dword("NotificationIcons").unwrap_or(0) != 0);
+    let size = crate::settings::WidgetSize::from_setting(dword(crate::settings::WidgetSize::KEY));
+    let sizes = crate::settings::WidgetSize::ALL;
+    let spacing = crate::settings::WidgetSpacing::from_setting(dword(crate::settings::WidgetSpacing::KEY));
+    let spacings = crate::settings::WidgetSpacing::ALL;
     STATE.with(|state| {
         state.borrow_mut().choices = HashMap::from([
             (IDC_THEME, surface::Choice { labels: themes, selected: theme }),
             (IDC_LANGUAGE, surface::Choice { labels: language_names, selected: language }),
             (IDC_INTERVAL, surface::Choice { labels: intervals, selected: INTERVALS.iter().position(|&m| m == interval).unwrap_or(0) }),
             (IDC_WIDGET_MODE, surface::Choice { labels: vec![tr("Taskbar widget"), tr("Notification-area icons")], selected: mode }),
+            (IDC_WIDGET_SIZE, surface::Choice {
+                labels: vec![tr("Small (80%)"), tr("Normal (100%)"), tr("Large (115%)")],
+                selected: sizes.iter().position(|&item| item == size).unwrap_or(1),
+            }),
+            (IDC_WIDGET_SPACING, surface::Choice {
+                labels: vec![tr("Narrow"), tr("Normal spacing"), tr("Wide")],
+                selected: spacings.iter().position(|&item| item == spacing).unwrap_or(1),
+            }),
         ]);
     });
 }
@@ -809,6 +831,16 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         set_dword("NotificationIcons", u32::from(sel == 1));
                         load_settings();
                     }
+                    IDC_WIDGET_SIZE if code == CBN_SELCHANGE => {
+                        if let Some(size) = crate::settings::WidgetSize::ALL.get(selected(IDC_WIDGET_SIZE)) {
+                            set_dword(crate::settings::WidgetSize::KEY, *size as u32);
+                        }
+                    }
+                    IDC_WIDGET_SPACING if code == CBN_SELCHANGE => {
+                        if let Some(spacing) = crate::settings::WidgetSpacing::ALL.get(selected(IDC_WIDGET_SPACING)) {
+                            set_dword(crate::settings::WidgetSpacing::KEY, *spacing as u32);
+                        }
+                    }
                     IDC_APPEARANCE => {
                         STATE.with(|s| {
                             let mut s = s.borrow_mut();
@@ -855,6 +887,8 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         | IDC_INTERVAL
                         | IDC_REFRESH_ON_CHANGE
                         | IDC_WIDGET_MODE
+                        | IDC_WIDGET_SIZE
+                        | IDC_WIDGET_SPACING
                         | IDC_SHOW_EMPTY
                         | IDC_MIRROR
                         | IDC_LOCK_ORDER

@@ -317,7 +317,8 @@ const ID_MAIN_SETTINGS: usize = 209;
 const ID_SHOW_EMPTY: usize = 210;
 /// "Connection and diagnostics...": the device window (search, connection help, support request).
 const ID_DIAGNOSTICS: usize = 217;
-const _: () = assert!(ID_CONNECTION_ICONS < ID_DIAGNOSTICS && ID_DIAGNOSTICS < ID_N9_EDIT, "menu ids overlap");
+const ID_WIDGET_SIZE: usize = 218;
+const _: () = assert!(ID_CONNECTION_ICONS < ID_DIAGNOSTICS && ID_DIAGNOSTICS < ID_WIDGET_SIZE && ID_WIDGET_SIZE < ID_N9_EDIT, "menu ids overlap");
 const POSITION_MAX: u32 = 1000;
 const POSITION_OFFSETS: [u32; 11] = [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200];
 /// "Height on the taskbar": ID_HEIGHT_FIRST + i for HEIGHT_OFFSETS[i] (px, + = down).
@@ -474,6 +475,8 @@ struct App {
     mirroring: bool,
     /// "Lock device positions": the devices can't be dragged or moved.
     lock_order: bool,
+    widget_size: settings::WidgetSize,
+    widget_spacing: settings::WidgetSpacing,
     /// "Charging animation": a green light passes over charging devices (since charge_t0).
     charge_anim: bool,
     charge_t0: ChargeClock,
@@ -596,6 +599,7 @@ struct App {
     rising: HashMap<String, (i32, bool, Instant)>,
     /// When "not enough room" was last said (once per crowding, at most every 10 minutes).
     crowded_said: Option<Instant>,
+    notify_widget_settings: bool,
     /// "SHELLHOOK" message: windows opening and closing.
     shell_msg: u32,
     /// Copies of the strip on the taskbars of other monitors ("Show widget on"): (taskbar, strip).
@@ -1935,6 +1939,10 @@ impl App {
             return f;
         }
         let f = make_font((13.0 * s).round() as i32, 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0);
+        if self.ring_fonts.len() >= 4 {
+            let (_, old) = self.ring_fonts.remove(0);
+            let _ = unsafe { DeleteObject(HGDIOBJ(old.0)) };
+        }
         self.ring_fonts.push((s, f));
         f
     }
@@ -2089,29 +2097,31 @@ impl App {
     /// Renders one widget for `t` into `v` (pixels, size, hit ranges, animations). `strip` is its
     /// window (the device held by the mouse is drawn there only).
     fn render(&mut self, v: &mut View, items: &[Item], t: Target, strip: HWND) {
-        let pieces = self.pieces(items, t.s, t.vertical);
+        let s = (t.s * self.widget_size.scale()).min(t.s.max(t.extent as f32 / 24.0));
+        let pieces = self.pieces(items, s, t.vertical);
         let drag_here = self.drag.is_some() && strip == self.drag_on;
         if t.vertical {
             let w = t.extent.clamp((32.0 * t.s).round() as i32, (160.0 * t.s).round() as i32);
-            self.render_column(v, &pieces, items, w, t.s, drag_here);
+            self.render_column(v, &pieces, items, w, s, self.widget_spacing.pixels(t.s, true), drag_here);
         } else {
-            self.render_row(v, &pieces, items, t.extent, t.s, t.shift_y, drag_here);
+            self.render_row(v, &pieces, items, t, s, drag_here);
         }
         v.scale = t.s;
         v.vertical = t.vertical;
         v.lit = lit_pixels(&v.px, v.size, t.s, self.light);
     }
 
-    /// Horizontal taskbar: the devices side by side, `bar_h` high.
+    /// Horizontal taskbar: scaled device content within the physical taskbar height.
     #[allow(clippy::too_many_arguments)]
-    fn render_row(&mut self, v: &mut View, pieces: &[Piece], items: &[Item], bar_h: i32, s: f32, shift_y: f32, drag_here: bool) {
+    fn render_row(&mut self, v: &mut View, pieces: &[Piece], items: &[Item], target: Target, s: f32, drag_here: bool) {
         let px = |x: f32| (x * s).round() as i32;
         let light = self.light;
-        let h = bar_h.clamp(px(24.0), px(64.0));
+        let h = target.extent.clamp((24.0 * target.s).round() as i32, (64.0 * target.s).round() as i32);
+        let shift_y = (target.shift_y * target.s).round() as i32;
         // The padding comes and goes with the first item and the last one.
         let fmax = items.iter().map(|it| it.f).fold(0.0, f32::max);
         let pad = px(8.0) as f32 * fmax;
-        let dev_gap = px(14.0) as f32;
+        let dev_gap = self.widget_spacing.pixels(target.s, false) as f32;
         // Lay out: each item at its full width, taking only its share of it (the ones after it
         // follow at once), so a device appearing makes room before it pops in.
         let n = items.len();
@@ -2185,7 +2195,7 @@ impl App {
                     continue;
                 }
                 let (off, blur, alpha) = p.dev.map(|i| moves[i]).unwrap_or((0, 0, 255));
-                let y0 = (y.unwrap_or((h - p.m.h) / 2) + px(shift_y)).clamp(0, (h - p.m.h).max(0));
+                let y0 = (y.unwrap_or((h - p.m.h) / 2) + shift_y).clamp(0, (h - p.m.h).max(0));
                 if p.glow && p.dev.is_some_and(|i| items[i].p >= 1.0) {
                     let r = px(3.0).max(1);
                     cv.draw(&glow_mask(&p.m, r), x + off - r, y0 - r, p.color, p.alpha * alpha / 255);
@@ -2338,11 +2348,12 @@ impl App {
 
     /// Vertical taskbar: each device as its icon over its level (the bolt beside the level when it
     /// fits), devices stacked, as wide as the taskbar. Hit ranges are rows (y).
-    fn render_column(&mut self, v: &mut View, pieces: &[Piece], items: &[Item], w: i32, s: f32, drag_here: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn render_column(&mut self, v: &mut View, pieces: &[Piece], items: &[Item], w: i32, s: f32, dev_gap: i32, drag_here: bool) {
         let light = self.light;
         let px = |x: f32| (x * s).round() as i32;
         let sizes: Vec<(Option<usize>, i32, i32)> = pieces.iter().map(|p| (p.dev, p.m.w, p.m.h)).collect();
-        let (pad, dev_gap) = (px(8.0), px(12.0));
+        let pad = px(8.0);
         let (placed, full_h, rows) = column_layout(&sizes, w, pad, px(2.0), dev_gap, px(2.0));
         let n = items.len();
         let mut ranges: Vec<(i32, i32)> = vec![(i32::MAX, 0); n];
@@ -2895,7 +2906,7 @@ impl App {
                     self.short_said.insert(b, Instant::now());
                     let label = monitor_label(HWND(b as *mut c_void));
                     dbg_log(&format!("not enough room on {label}"));
-                    self.notify_info(&trf("Not enough room on the taskbar of {monitor}", &[("monitor", &label)]), &tr(SHORT_ROOM_TEXT));
+                    self.notify_info(&trf("Not enough room on the taskbar of {monitor}", &[("monitor", &label)]), &tr(SHORT_ROOM_TEXT), true);
                 }
             }
         }
@@ -2914,7 +2925,11 @@ impl App {
             self.sync_tray();
             if self.crowded_said.is_none_or(|t| t.elapsed().as_secs() >= 600) {
                 self.crowded_said = Some(Instant::now());
-                self.notify_info(&tr("Not enough room on the taskbar"), &tr("The battery levels are shown as notification-area icons until there is room again. You can also move the widget: right-click it → Widget position."));
+                self.notify_info(
+                    &tr("Not enough room on the taskbar"),
+                    &tr("Battery levels stay in the notification area. Click to adjust icon size or device spacing."),
+                    true,
+                );
             }
         } else if !self.fallback {
             self.remove_tray();
@@ -5367,6 +5382,7 @@ impl App {
     fn notify_low(&mut self, name: &str, level: i32) {
         let size = unsafe { windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem()) };
         let Some(icon) = ui::number_icon(&level.to_string(), ui::low_color(self.light), level, size, self.light) else { return };
+        self.notify_widget_settings = false;
         let mut d = self.tray_data(NOTIFY_UID);
         d.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_INFO;
         d.uCallbackMessage = WM_TRAY;
@@ -5388,13 +5404,14 @@ impl App {
     }
 
     /// Shows a Windows notification with the app's icon (see notify_low).
-    fn notify_info(&mut self, title: &str, text: &str) {
+    fn notify_info(&mut self, title: &str, text: &str, open_widget_settings: bool) {
         let size = unsafe { windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem()) };
         let icon = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             let Ok(h) = LoadImageW(Some(hinst.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) else { return };
             HICON(h.0)
         };
+        self.notify_widget_settings = open_widget_settings;
         let mut d = self.tray_data(NOTIFY_UID);
         d.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_INFO;
         d.uCallbackMessage = WM_TRAY;
@@ -5416,6 +5433,7 @@ impl App {
 
     /// Removes the temporary notification icon.
     fn end_notify(&mut self) {
+        self.notify_widget_settings = false;
         if let Some(icon) = self.notify_icon.take() {
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray_data(NOTIFY_UID));
@@ -5534,6 +5552,8 @@ impl App {
         self.free_x = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetFreeX").unwrap_or(0) as i32;
         self.mirroring = batteryhub::util::reg_get_dword(SETTINGS_KEY, "MirrorWidgets").is_none_or(|v| v != 0);
         self.lock_order = batteryhub::util::reg_get_dword(SETTINGS_KEY, "LockDeviceOrder").unwrap_or(0) != 0;
+        self.widget_size = settings::WidgetSize::from_setting(batteryhub::util::reg_get_dword(SETTINGS_KEY, settings::WidgetSize::KEY));
+        self.widget_spacing = settings::WidgetSpacing::from_setting(batteryhub::util::reg_get_dword(SETTINGS_KEY, settings::WidgetSpacing::KEY));
         self.charge_anim = batteryhub::util::reg_get_dword(SETTINGS_KEY, "ChargingAnimation").unwrap_or(0) != 0;
         self.ring = batteryhub::util::reg_get_dword(SETTINGS_KEY, "WidgetStyle").unwrap_or(0) == 1;
         self.connection_icons = batteryhub::util::reg_get_dword(SETTINGS_KEY, "ConnectionIcons").unwrap_or(0) != 0;
@@ -5805,6 +5825,11 @@ fn help_versions() -> &'static [batteryhub::releases::LocalRelease] {
 fn open_main_window(main: HWND, section: i32) {
     prepare_main_window(main);
     batteryhub::main_window::show(section);
+}
+
+fn open_widget_settings(main: HWND) {
+    prepare_main_window(main);
+    batteryhub::main_window::show_widget_settings();
 }
 
 fn prepare_main_window(main: HWND) {
@@ -6275,23 +6300,6 @@ fn is_our_strip(h: HWND) -> bool {
     }
 }
 
-/// "BatteryHub is free": shown once after a new installation.
-fn free_notice() {
-    let text = tr(FREE_NOTICE);
-    unsafe {
-        MessageBoxW(
-            None,
-            &windows::core::HSTRING::from(text),
-            &windows::core::HSTRING::from(tr("BatteryHub is free")),
-            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
-        );
-    }
-}
-
-const FREE_NOTICE: &str = n_(
-    "BatteryHub is free and will always stay free.\n\nNobody should ever pay for it. If you paid someone for BatteryHub, you were scammed: ask them for a refund.\n\nThe only official place to get it is the GitHub page: github.com/ferloom/Wireless-Device-Battery-Monitor\n\nMade with love by ferloom.",
-);
-
 /// What the card of a device holds: (battery chart, time left). "Battery only" turns both off.
 fn card_opts(key: &str) -> (bool, bool) {
     if settings::battery_only(SETTINGS_KEY, key) {
@@ -6483,11 +6491,12 @@ unsafe fn show_menu_once(from: Option<HWND>, pt: POINT) -> bool {
     unsafe {
         // Each iteration rebuilds the menu so checkmarks immediately reflect a changed setting.
         let Some(guard) = MenuGuard::enter() else { return false };
-        let (main, devices, renamed, hidden, vertical) = with_app(|a| {
+        let (main, devices, renamed, hidden, vertical, short) = with_app(|a| {
             a.hide_tip();
             a.menu_on = from.filter(|h| a.view(*h).is_some()).unwrap_or(a.strip);
             let renamed: HashSet<String> = a.names.keys().cloned().collect();
-            (a.main, a.connected(), renamed, a.hidden.clone(), a.vertical)
+            let short = a.crowded || a.short_ticks.values().any(|&ticks| ticks >= CROWDED_CONFIRM_TICKS);
+            (a.main, a.connected(), renamed, a.hidden.clone(), a.vertical, short)
         })
         .unwrap_or_default();
         let dark = !ui::ThemeMode::current().is_light(ui::taskbar_is_light());
@@ -6573,6 +6582,10 @@ unsafe fn show_menu_once(from: Option<HWND>, pt: POINT) -> bool {
             let _ = AppendMenuW(menu, MF_STRING, ID_REFRESH_LEVELS, &windows::core::HSTRING::from(tr("Refresh charge")));
             icons.set(menu, ID_REFRESH_LEVELS as u32, false, ui::glyph::REFRESH);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+            if short {
+                let _ = AppendMenuW(menu, MF_STRING, ID_WIDGET_SIZE, &windows::core::HSTRING::from(tr("Widget layout...")));
+                icons.set(menu, ID_WIDGET_SIZE as u32, false, ui::glyph::SETTINGS);
+            }
             let _ = AppendMenuW(menu, MF_STRING, ID_MAIN_SETTINGS, &windows::core::HSTRING::from(tr("Settings")));
             icons.set(menu, ID_MAIN_SETTINGS as u32, false, ui::glyph::SETTINGS);
             let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, &windows::core::HSTRING::from(tr("Exit")));
@@ -6640,6 +6653,7 @@ unsafe fn show_menu_once(from: Option<HWND>, pt: POINT) -> bool {
                 }
                 ID_MAIN_OVERVIEW => open_main_window(main, 1),
                 ID_MAIN_SETTINGS => open_main_window(main, 3),
+                ID_WIDGET_SIZE => open_widget_settings(main),
                 ID_MAIN_UPDATE => open_main_window(main, 4),
                 cmd if (ID_N9_PRESET_FIRST..ID_N9_PRESET_END).contains(&cmd) => {
                     if let Some(&id) = n9_choices.get(cmd - ID_N9_PRESET_FIRST) {
@@ -6968,7 +6982,7 @@ fn glide_ease(t0: Instant) -> f32 {
 }
 
 /// "Reset measurements": asks first, then deletes the device's history.
-const SHORT_ROOM_TEXT: &str = n_("The widget is hidden on that taskbar until there is room again. You can also move it: right-click it → Widget position.");
+const SHORT_ROOM_TEXT: &str = n_("The widget is hidden on that taskbar. Click to adjust icon size or device spacing.");
 const MIRROR_ON_TEXT: &str = n_(
     "Mirror other widgets is on.\n\nThe widgets on all your taskbars now look and behave the same: moving the widget, changing its position or height, or dragging a device to another place on one taskbar changes every taskbar alike. Each widget is still drawn for its own monitor (its own scaling and resolution).",
 );
@@ -7883,12 +7897,20 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 LRESULT(0)
             }
             WM_TRAY if wp.0 as u32 == NOTIFY_UID => {
-                // The low-battery notification closed or was clicked: its icon goes.
+                // A notification closed or was clicked: its icon goes.
                 const NIN_BALLOONHIDE: u32 = 0x403;
                 const NIN_BALLOONTIMEOUT: u32 = 0x404;
                 const NIN_BALLOONUSERCLICK: u32 = 0x405;
-                if matches!((lp.0 & 0xFFFF) as u32, NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT | NIN_BALLOONUSERCLICK) {
-                    with_app(|a| a.end_notify());
+                let event = (lp.0 & 0xFFFF) as u32;
+                if matches!(event, NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT | NIN_BALLOONUSERCLICK) {
+                    let open = with_app(|a| {
+                        let open = a.notify_widget_settings && event == NIN_BALLOONUSERCLICK;
+                        a.end_notify();
+                        open
+                    });
+                    if open == Some(true) {
+                        open_widget_settings(hwnd);
+                    }
                 }
                 LRESULT(0)
             }
@@ -8055,6 +8077,7 @@ fn check_game_launch_warning() {
             a.notify_info(
                 &trf("{name}: battery at {level}%", &[("name", &s.name), ("level", &s.percent.to_string())]),
                 &tr("Charge it soon. BatteryHub warns once per discharge (right-click the device to turn this off)."),
+                false,
             );
         }
     });
@@ -8349,12 +8372,6 @@ fn main() {
         if auto_update() {
             SetTimer(Some(main), TIMER_AUTO_UPDATE, AUTO_UPDATE_DELAY_MS, None);
         }
-        // Started by the setup after a new installation: say once that BatteryHub is free (people
-        // were found selling it). Its own thread, so the strip keeps working while it is open.
-        if batteryhub::util::reg_get_string(SETTINGS_KEY, "FreeNotice").is_some() {
-            batteryhub::util::reg_delete_value(SETTINGS_KEY, "FreeNotice");
-            std::thread::spawn(free_notice);
-        }
         // Started by the setup after an update: say so once.
         if let Some(old) = batteryhub::util::reg_get_string(SETTINGS_KEY, "UpdatedFrom") {
             batteryhub::util::reg_delete_value(SETTINGS_KEY, "UpdatedFrom");
@@ -8380,6 +8397,44 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widget_size_and_spacing_independently_reduce_the_space_needed() {
+        use settings::{WidgetSize, WidgetSpacing};
+
+        let items: Vec<_> = (0..3)
+            .map(|index| Item {
+                key: index.to_string(),
+                dev: Some(DeviceStatus { kind: DeviceKind::Mouse, percent: 64, ..Default::default() }),
+                vis: Some(index),
+                f: 1.0,
+                p: 1.0,
+            })
+            .collect();
+        for dpi in [1.0, 1.5, 2.0] {
+            for vertical in [false, true] {
+                let target = Target { s: dpi, vertical, extent: (44.0 * dpi) as i32, shift_y: 0.0 };
+                let render = |size, spacing| {
+                    let mut app = App { widget_size: size, widget_spacing: spacing, ..App::default() };
+                    let mut view = View::default();
+                    app.render(&mut view, &items, target, HWND::default());
+                    assert_eq!(view.hits.len(), items.len());
+                    assert!(view.hits.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+                    if vertical { (view.size.cy, view.size.cx) } else { (view.size.cx, view.size.cy) }
+                };
+                let (normal, across) = render(WidgetSize::Normal, WidgetSpacing::Normal);
+                let (small, small_across) = render(WidgetSize::Small, WidgetSpacing::Normal);
+                let (narrow, narrow_across) = render(WidgetSize::Normal, WidgetSpacing::Narrow);
+                let combined = render(WidgetSize::Small, WidgetSpacing::Narrow).0;
+                let wide = render(WidgetSize::Normal, WidgetSpacing::Wide).0;
+                assert!(combined < small && combined < narrow && narrow < normal && small < normal && normal < wide);
+                assert_eq!((small_across, narrow_across), (across, across));
+                assert!(render(WidgetSize::Large, WidgetSpacing::Normal).0 > normal);
+            }
+        }
+        assert_eq!(WidgetSize::from_setting(Some(999)), WidgetSize::Normal);
+        assert_eq!(WidgetSpacing::from_setting(Some(999)), WidgetSpacing::Normal);
+    }
 
     #[test]
     fn charge_freshness_separates_fresh_last_known_and_no_data() {

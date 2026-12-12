@@ -2,7 +2,13 @@
 
 [Русский](CHANGELOG.md) · English
 
-BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. The source and installer for 1.1.7 are available together in its public release.
+BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
+
+## v1.1.8 · December 12, 2026
+
+- The first-time setup offers a choice of BatteryHub languages and saves the selection before launch. Updates keep the existing choice.
+- Removed the message that appeared after a first install.
+- The taskbar widget has separate settings for icon size and spacing between devices. The notification and tray menu lead to these settings when the widget runs out of space.
 
 ## v1.1.7 · December 11, 2026
 

@@ -319,6 +319,7 @@ mod tests {
     fn source_keys() -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let mut files = vec![
+            PathBuf::from("installer/src/window.rs"),
             PathBuf::from("src/bin/taskbar.rs"),
             PathBuf::from("src/main_window/device_page.rs"),
             PathBuf::from("src/bin/taskbar/n9.rs"),

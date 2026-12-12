@@ -559,10 +559,14 @@ fn settings(p: &mut Page<'_>) {
         let system_icons = p.state.choices.get(&IDC_WIDGET_MODE).is_some_and(|c| c.selected == 1);
         p.card(Some(tr("Mode")), |p| {
             p.selector(IDC_WIDGET_MODE, tr("Display"));
+            if !system_icons {
+                p.selector(IDC_WIDGET_SIZE, tr("Icon size"));
+                p.selector(IDC_WIDGET_SPACING, tr("Device spacing"));
+            }
             p.toggle(IDC_SHOW_EMPTY, tr("Show an icon when no device is connected"));
         });
         if system_icons {
-            p.note(tr("Windows manages the placement of notification-area icons."));
+            p.note(tr("Windows controls the size and placement of notification-area icons."));
             // The placement dialog is still available for settings that apply in either mode.
             p.actions(&[(IDC_PLACEMENT, tr("Placement..."), false)]);
             return;
