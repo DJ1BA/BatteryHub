@@ -15,9 +15,11 @@ use crate::util;
 
 mod device_page;
 mod dialog;
+mod inline_edit;
 mod name_tooltip;
 mod pane;
 mod surface;
+mod widget_custom;
 
 const CLASS: PCWSTR = w!("BatteryHub.MainWindow");
 const SETTINGS_KEY: &str = crate::install::TASKBAR.settings_key;
@@ -142,6 +144,7 @@ struct State {
     interaction: surface::Interaction,
     advanced_open: bool,
     about_open: bool,
+    widget_custom: Option<widget_custom::Setting>,
 }
 
 thread_local! {
@@ -260,7 +263,7 @@ pub fn pre_translate(msg: &MSG) -> bool {
     if pane::pre_translate(msg) {
         return true;
     }
-    device_page::pre_translate(msg)
+    inline_edit::pre_translate(msg)
 }
 
 pub fn close_pane() -> bool {
@@ -399,8 +402,8 @@ fn set_checked(id: i32, on: bool) {
 fn repaint(h: HWND) {
     surface::invalidate_layout();
     if !h.is_invalid() {
-        if device_page::has_edit() {
-            surface::sync_device_edit(h);
+        if inline_edit::field().is_some() {
+            surface::sync_edit(h);
         }
         let _ = unsafe { InvalidateRect(Some(h), None, false) };
     }
@@ -549,26 +552,15 @@ fn fill_choices() {
     let intervals = INTERVALS.iter().map(|m| if *m < 60 { trf("{n} min", &[("n", &m.to_string())]) } else { tr("1 hour") }).collect();
     let interval = dword("RefreshMinutes").unwrap_or(1);
     let mode = usize::from(dword("NotificationIcons").unwrap_or(0) != 0);
-    let size = crate::settings::WidgetSize::from_setting(dword(crate::settings::WidgetSize::KEY));
-    let sizes = crate::settings::WidgetSize::ALL;
-    let spacing = crate::settings::WidgetSpacing::from_setting(dword(crate::settings::WidgetSpacing::KEY));
-    let spacings = crate::settings::WidgetSpacing::ALL;
     STATE.with(|state| {
         state.borrow_mut().choices = HashMap::from([
             (IDC_THEME, surface::Choice { labels: themes, selected: theme }),
             (IDC_LANGUAGE, surface::Choice { labels: language_names, selected: language }),
             (IDC_INTERVAL, surface::Choice { labels: intervals, selected: INTERVALS.iter().position(|&m| m == interval).unwrap_or(0) }),
             (IDC_WIDGET_MODE, surface::Choice { labels: vec![tr("Taskbar widget"), tr("Notification-area icons")], selected: mode }),
-            (IDC_WIDGET_SIZE, surface::Choice {
-                labels: vec![tr("Small (80%)"), tr("Normal (100%)"), tr("Large (115%)")],
-                selected: sizes.iter().position(|&item| item == size).unwrap_or(1),
-            }),
-            (IDC_WIDGET_SPACING, surface::Choice {
-                labels: vec![tr("Narrow"), tr("Normal spacing"), tr("Wide")],
-                selected: spacings.iter().position(|&item| item == spacing).unwrap_or(1),
-            }),
         ]);
     });
+    widget_custom::fill();
 }
 
 fn selected(id: i32) -> usize {
@@ -626,15 +618,15 @@ fn switch_section(section: i32) {
     if !pane::close() {
         return;
     }
-    device_page::clear_edit();
+    clear_inputs();
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.section = section;
         if changed {
             state.interaction.reset_page();
-            if let Some(page) = &mut state.device_page {
-                page.clear_draft();
-            }
+        }
+        if let Some(page) = &mut state.device_page {
+            page.clear_draft();
         }
     });
     if section == SEC_SETTINGS {
@@ -664,6 +656,11 @@ fn switch_section(section: i32) {
         transition(wnd());
     }
     repaint(wnd());
+}
+
+fn clear_inputs() {
+    widget_custom::clear();
+    inline_edit::close();
 }
 
 fn transition(h: HWND) {
@@ -999,20 +996,18 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         }
                     }
                     IDC_WIDGET_MODE if code == CBN_SELCHANGE => {
+                        widget_custom::clear();
                         let sel = selected(IDC_WIDGET_MODE);
                         set_dword("NotificationIcons", u32::from(sel == 1));
                         load_settings();
                     }
                     IDC_WIDGET_SIZE if code == CBN_SELCHANGE => {
-                        if let Some(size) = crate::settings::WidgetSize::ALL.get(selected(IDC_WIDGET_SIZE)) {
-                            set_dword(crate::settings::WidgetSize::KEY, *size as u32);
-                        }
+                        widget_custom::choose(h, widget_custom::Setting::Size);
                     }
                     IDC_WIDGET_SPACING if code == CBN_SELCHANGE => {
-                        if let Some(spacing) = crate::settings::WidgetSpacing::ALL.get(selected(IDC_WIDGET_SPACING)) {
-                            set_dword(crate::settings::WidgetSpacing::KEY, *spacing as u32);
-                        }
+                        widget_custom::choose(h, widget_custom::Setting::Spacing);
                     }
+                    widget_custom::SAVE | widget_custom::CANCEL => widget_custom::finish(h, id == widget_custom::SAVE),
                     IDC_APPEARANCE => {
                         STATE.with(|s| {
                             let mut s = s.borrow_mut();
@@ -1059,8 +1054,6 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         | IDC_INTERVAL
                         | IDC_REFRESH_ON_CHANGE
                         | IDC_WIDGET_MODE
-                        | IDC_WIDGET_SIZE
-                        | IDC_WIDGET_SPACING
                         | IDC_SHOW_EMPTY
                         | IDC_MIRROR
                         | IDC_LOCK_ORDER
@@ -1099,7 +1092,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
                 LRESULT(0)
             }
-            WM_CTLCOLOREDIT => device_page::color_edit(wp, lp).unwrap_or_else(|| DefWindowProcW(h, msg, wp, lp)),
+            WM_CTLCOLOREDIT => inline_edit::color(wp, lp).unwrap_or_else(|| DefWindowProcW(h, msg, wp, lp)),
             WM_MEASUREITEM if crate::ui::measure_menu_item(lp) => LRESULT(1),
             WM_DRAWITEM if crate::ui::draw_menu_item(lp) => LRESULT(1),
             WM_SETTINGCHANGE => {
@@ -1115,7 +1108,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_DESTROY => {
                 let _ = KillTimer(Some(h), TRANSITION_TIMER);
-                device_page::clear_edit();
+                clear_inputs();
                 name_tooltip::close();
                 surface::clear_resources();
                 STATE.with(|s| {

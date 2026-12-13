@@ -28,6 +28,7 @@ const DIVIDER: i32 = 9;
 enum Action {
     Command(i32),
     Device(usize),
+    Field(i32),
 }
 
 #[derive(Default)]
@@ -80,11 +81,11 @@ enum Kind {
     Tab(bool),
     Button(bool),
     Toggle(bool),
-    Selector(String),
+    Selector(String, i32),
     Disclosure(bool),
     Device(usize),
     Preview,
-    Field(i32),
+    Field,
 }
 
 struct Row {
@@ -196,10 +197,17 @@ impl Page<'_> {
     }
 
     pub(super) fn selector(&mut self, id: i32, title: String) {
-        let label = self.state.choices.get(&id).and_then(|c| c.labels.get(c.selected)).cloned().unwrap_or_default();
-        let value_width = gui::selector_value_width(self.width);
+        let label = |id| self.state.choices.get(&id).and_then(|c| c.labels.get(c.selected)).map_or("", String::as_str);
+        let standard = gui::selector_value_width(self.width);
+        let value_width = if matches!(id, IDC_WIDGET_SIZE | IDC_WIDGET_SPACING) {
+            let preferred = [IDC_WIDGET_SIZE, IDC_WIDGET_SPACING].into_iter()
+                .map(|other| self.measure.width(label(other), Text::Body) + 32).max().unwrap_or(standard);
+            standard.max(preferred.min(self.width - 110))
+        } else {
+            standard
+        };
         let h = (self.measure.height(&title, Text::Body, self.width - value_width - 18) + 14).max(42);
-        self.line(h, Kind::Selector(label), title, Some(Action::Command(id)));
+        self.line(h, Kind::Selector(label(id).to_owned(), value_width), title, Some(Action::Command(id)));
     }
 
     fn action_width(&self, label: &str) -> i32 {
@@ -290,8 +298,10 @@ impl Page<'_> {
         self.line(62, Kind::Charge(percent), text, None);
     }
 
-    pub(super) fn name_field(&mut self, id: i32) {
-        self.line(36, Kind::Field(id), String::new(), None);
+    pub(super) fn input_field(&mut self, id: i32, width: Option<i32>) {
+        let w = width.unwrap_or(self.width).min(self.width);
+        self.add(BoxRect::new(self.x, self.y, w, 36), Kind::Field, String::new(), Some(Action::Field(id)));
+        self.y += 36;
     }
 
     pub(super) fn text(&self, id: i32) -> String {
@@ -577,7 +587,12 @@ fn settings(p: &mut Page<'_>) {
             p.selector(IDC_WIDGET_MODE, tr("Display"));
             if !system_icons {
                 p.selector(IDC_WIDGET_SIZE, tr("Icon size"));
+                widget_custom::draw(p, widget_custom::Setting::Size);
                 p.selector(IDC_WIDGET_SPACING, tr("Device spacing"));
+                widget_custom::draw(p, widget_custom::Setting::Spacing);
+                if p.state.widget_custom.is_none() {
+                    p.note(p.text(widget_custom::STATUS));
+                }
             }
             p.toggle(IDC_SHOW_EMPTY, tr("Show an icon when no device is connected"));
         });
@@ -670,7 +685,7 @@ fn paint_row(p: &mut Painter, row: &Row, r: BoxRect, state: &State) {
     let press = |fill| gui::mix(fill, c.bg, 0.2);
     match &row.kind {
         Kind::Card => p.pill(r, 8, c.card, c.stroke),
-        Kind::Field(_) => p.pill(r, 6, c.card, c.stroke),
+        Kind::Field => p.pill(r, 6, c.card, c.stroke),
         Kind::Heading => p.one_line(r, &row.title, Text::Heading, c.text),
         Kind::Section => p.text(r, &row.title, Text::Strong, c.text, DT_WORDBREAK | DT_VCENTER),
         Kind::Note => p.text(r.inset(0, 5), &row.title, Text::Small, c.dim, DT_LEFT | DT_WORDBREAK),
@@ -719,7 +734,7 @@ fn paint_row(p: &mut Painter, row: &Row, r: BoxRect, state: &State) {
         }
         Kind::Button(primary) => p.button(r, &row.title, *primary, hover, pressed, focused, row.enabled),
         Kind::Toggle(on) => p.toggle(r, &row.title, *on, hover, focused, row.enabled),
-        Kind::Selector(value) => p.selector(r, &row.title, value, hover, focused, row.enabled),
+        Kind::Selector(value, width) => p.selector_sized(r, *width, &row.title, value, hover, focused, row.enabled),
         Kind::Disclosure(open) => {
             if hover || focused {
                 p.pill(r, 4, c.card_hover, c.card_hover);
@@ -875,15 +890,16 @@ pub(super) fn paint_transition(h: HWND) {
     });
 }
 
-pub(super) fn sync_device_edit(h: HWND) {
+pub(super) fn sync_edit(h: HWND) {
+    let Some(id) = inline_edit::field() else { return };
     let bounds = STATE.with(|slot| {
         let s = slot.borrow();
         let layout = layout_for(h, &s);
-        let row = layout.page.iter().find(|r| matches!(r.kind, Kind::Field(device_page::NAME)))?;
+        let row = layout.page.iter().find(|r| r.action == Some(Action::Field(id)))?;
         let r = layout.visible(row, true);
         (r.y >= layout.viewport.y && r.bottom() <= layout.viewport.bottom()).then_some((r, s.dpi))
     });
-    device_page::position_edit(bounds);
+    inline_edit::position(bounds);
 }
 
 fn paint(h: HWND, dc: HDC, area: Option<RECT>) -> Option<(Rc<Vec<NameTip>>, u32, bool)> {
@@ -923,6 +939,7 @@ fn position(lp: LPARAM, dpi: u32) -> POINT {
 
 fn dispatch(h: HWND, action: Action) {
     match action {
+        Action::Field(id) => focus_edit(h, id),
         Action::Device(index) => {
             let key = STATE.with(|s| s.borrow().devices.get(index).map(|d| d.key.clone()));
             if let Some(key) = key {
@@ -951,12 +968,17 @@ fn dispatch(h: HWND, action: Action) {
                 let s = s.borrow();
                 let layout = layout_for(h, &s);
                 let row = layout.page.iter().find(|r| r.action == Some(action));
-                let choice =
-                    s.choices.get(&id).zip(row).map(|(choice, row)| (choice.labels.clone(), choice.selected, layout.visible(row, true), s.dpi, s.dark));
+                let choice = s.choices.get(&id).zip(row).and_then(|(choice, row)| {
+                    if let Kind::Selector(_, width) = row.kind {
+                        Some((choice.labels.clone(), choice.selected, layout.visible(row, true), width, s.dpi, s.dark))
+                    } else {
+                        None
+                    }
+                });
                 (choice, row.is_some_and(|r| matches!(r.kind, Kind::Toggle(_))))
             });
-            let code = if let Some((labels, selected, r, dpi, dark)) = choice {
-                let Some(next) = select_popup(h, &labels, selected, r, dpi, dark) else { return };
+            let code = if let Some((labels, selected, r, width, dpi, dark)) = choice {
+                let Some(next) = select_popup_sized(h, &labels, selected, r, width, dpi, dark) else { return };
                 STATE.with(|s| {
                     if let Some(choice) = s.borrow_mut().choices.get_mut(&id) {
                         choice.selected = next;
@@ -975,16 +997,17 @@ fn dispatch(h: HWND, action: Action) {
 }
 
 pub(super) fn select_popup(h: HWND, labels: &[String], selected: usize, r: BoxRect, dpi: u32, dark: bool) -> Option<usize> {
-    let width = gui::selector_value_width(r.w);
+    select_popup_sized(h, labels, selected, r, gui::selector_value_width(r.w), dpi, dark)
+}
+
+fn select_popup_sized(h: HWND, labels: &[String], selected: usize, r: BoxRect, width: i32, dpi: u32, dark: bool) -> Option<usize> {
     let mut point = POINT { x: scale(r.right() - width - 3, dpi), y: scale(r.y + r.h / 2 + 17, dpi) };
     let _ = unsafe { ClientToScreen(h, &mut point) };
     crate::ui::popup_choice(h, labels, selected, point, dark)
 }
 
 fn repaint_interaction(h: HWND) {
-    if device_page::has_edit() {
-        sync_device_edit(h);
-    }
+    sync_edit(h);
     let _ = unsafe { InvalidateRect(Some(h), None, false) };
 }
 
@@ -999,7 +1022,7 @@ fn scroll(h: HWND, amount: i32) {
 }
 
 fn move_focus(h: HWND, backward: bool) {
-    STATE.with(|s| {
+    let action = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let layout = layout_for(h, &s);
         let controls = layout.controls().collect::<Vec<_>>();
@@ -1010,32 +1033,45 @@ fn move_focus(h: HWND, backward: bool) {
             (None, false) => 0,
             (None, true) => controls.len().saturating_sub(1),
         };
-        let Some(&(id, rect, in_page)) = controls.get(idx) else { return };
+        let &(id, rect, in_page) = controls.get(idx)?;
         s.interaction.focus = Some(id);
         s.interaction.show_focus = true;
         if in_page {
-            let change = if rect.y < layout.viewport.y + 8 { rect.y - layout.viewport.y - 8 } else { (rect.bottom() - layout.viewport.bottom() + 8).max(0) };
-            s.interaction.scroll = (layout.scroll + change).clamp(0, layout.max_scroll());
+            reveal_control(&mut s.interaction, &layout, rect);
         }
+        Some(id)
     });
     repaint_interaction(h);
+    if matches!(action, Some(Action::Field(_))) {
+        inline_edit::focus();
+    }
 }
 
-pub(super) fn focus_from_name(h: HWND, backward: bool) {
-    // The edit is native. Return focus to the canvas control on the chosen side of it.
+fn reveal_control(interaction: &mut Interaction, layout: &Layout, rect: BoxRect) {
+    let change = if rect.y < layout.viewport.y + 8 { rect.y - layout.viewport.y - 8 } else { (rect.bottom() - layout.viewport.bottom() + 8).max(0) };
+    interaction.scroll = (layout.scroll + change).clamp(0, layout.max_scroll());
+}
+
+pub(super) fn focus_edit(h: HWND, id: i32) {
     STATE.with(|slot| {
         let mut s = slot.borrow_mut();
         let layout = layout_for(h, &s);
-        let Some(index) = layout.page.iter().position(|row| matches!(row.kind, Kind::Field(device_page::NAME))) else { return };
-        let row = if backward {
-            layout.page[..index].iter().rev().find(|r| r.action.is_some() && r.enabled)
-        } else {
-            layout.page[index + 1..].iter().find(|r| r.action.is_some() && r.enabled)
-        };
-        s.interaction.focus = row.and_then(|r| r.action);
-        s.interaction.show_focus = true;
+        if let Some((action, rect, _)) = layout.controls().find(|(action, _, _)| *action == Action::Field(id)) {
+            s.interaction.focus = Some(action);
+            reveal_control(&mut s.interaction, &layout, rect);
+        }
     });
     repaint_interaction(h);
+    inline_edit::focus();
+}
+
+pub(super) fn focus_from_edit(h: HWND, id: i32, backward: bool) {
+    STATE.with(|s| s.borrow_mut().interaction.focus = Some(Action::Field(id)));
+    move_focus(h, backward);
+}
+
+pub(super) fn focus_command(id: i32) {
+    STATE.with(|s| s.borrow_mut().interaction.focus = Some(Action::Command(id)));
 }
 
 pub(super) fn handle(h: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
@@ -1179,7 +1215,7 @@ pub(super) fn handle(h: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
                 let dpi = (wp.0 & 0xFFFF) as u32;
                 STATE.with(|s| s.borrow_mut().dpi = dpi.max(1));
                 clear_resources();
-                device_page::update_edit_font(dpi);
+                inline_edit::update_font(dpi);
                 let rect = &*(lp.0 as *const RECT);
                 let _ = SetWindowPos(h, None, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 repaint_interaction(h);

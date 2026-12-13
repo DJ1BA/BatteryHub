@@ -53,6 +53,14 @@ fn workspace_button_labels_fit_every_bundled_language() {
                 for width in [620, 740, 1060] {
                     let layout = build_layout(state, width, 460);
                     for row in layout.nav.iter().chain(layout.page.iter()) {
+                        if let Kind::Selector(value, value_width) = &row.kind
+                            && matches!(row.action, Some(Action::Command(IDC_WIDGET_SIZE | IDC_WIDGET_SPACING)))
+                        {
+                            let text_width = value_width - 29;
+                            if measure.width(value, Text::Body) > text_width {
+                                failures.push(format!("{locale}/{dpi}/{width}/{view}: {value:?} in {text_width} px"));
+                            }
+                        }
                         let role = match row.kind {
                             Kind::Button(_) | Kind::Tab(true) => Text::Strong,
                             Kind::Tab(false) => Text::Body,
@@ -72,6 +80,14 @@ fn workspace_button_labels_fit_every_bundled_language() {
                 state.stab = stab;
                 check(&state, "settings");
             }
+            for (id, value) in [(IDC_WIDGET_SIZE, "150%"), (IDC_WIDGET_SPACING, "40 px")] {
+                state.choices.insert(id, Choice { labels: vec![trf("Custom ({value})", &[("value", value)])], selected: 0 });
+            }
+            for setting in [widget_custom::Setting::Size, widget_custom::Setting::Spacing] {
+                state.widget_custom = Some(setting);
+                check(&state, "custom widget setting");
+            }
+            state.widget_custom = None;
             for section in [SEC_HELP, SEC_UPDATE, SEC_RULES] {
                 state.section = section;
                 check(&state, "sidebar");
@@ -150,6 +166,30 @@ fn widget_layout_settings_are_visible_without_expanding_appearance() {
     assert!(show(&state, IDC_WIDGET_SIZE) && show(&state, IDC_WIDGET_SPACING));
     state.choices.get_mut(&IDC_WIDGET_MODE).unwrap().selected = 1;
     assert!(!show(&state, IDC_WIDGET_SIZE) && !show(&state, IDC_WIDGET_SPACING));
+}
+
+#[test]
+fn custom_widget_value_is_inline_and_reachable_in_the_compact_window() {
+    let mut state = sample();
+    state.stab = STAB_WIDGET;
+    for setting in [widget_custom::Setting::Size, widget_custom::Setting::Spacing] {
+        state.widget_custom = Some(setting);
+        let layout = build_layout(&state, 620, 386);
+        assert_eq!(layout.controls().filter(|(action, _, _)| matches!(action, Action::Field(_))).count(), 1);
+        let (field, rect, _) = layout.controls().find(|(action, _, _)| matches!(action, Action::Field(_))).unwrap();
+        assert!(rect.right() < layout.width);
+        let mut interaction = Interaction::default();
+        reveal_control(&mut interaction, &layout, rect);
+        state.interaction.scroll = interaction.scroll;
+        let revealed = build_layout(&state, 620, 386);
+        let input = revealed.controls().find(|(action, _, _)| *action == field).unwrap().1;
+        assert!(input.y >= revealed.viewport.y && input.bottom() <= revealed.viewport.bottom());
+        for id in [widget_custom::SAVE, widget_custom::CANCEL] {
+            assert!(revealed.controls().any(|(action, _, _)| action == Action::Command(id)));
+        }
+    }
+    state.choices.insert(IDC_WIDGET_MODE, Choice { labels: vec!["Widget".into(), "Icons".into()], selected: 1 });
+    assert!(!build_layout(&state, 620, 386).controls().any(|(action, _, _)| matches!(action, Action::Field(_))));
 }
 
 #[test]

@@ -327,6 +327,7 @@ mod tests {
             PathBuf::from("src/bin/taskbar/n9/canvas.rs"),
             PathBuf::from("src/bin/taskbar/n9/footer.rs"),
             PathBuf::from("src/main_window/surface.rs"),
+            PathBuf::from("src/main_window/widget_custom.rs"),
             PathBuf::from("src/main_window/dialog.rs"),
         ];
         for e in std::fs::read_dir("src").unwrap().flatten() {

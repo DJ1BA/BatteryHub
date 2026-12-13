@@ -1245,49 +1245,90 @@ mod tests {
         assert_eq!(decode_menu_id(MENU_BASE + ITEM_RESET_HISTORY), Some((0, DeviceAction::ResetHistory)));
     }
 }
+// Keep the existing preset DWORDs and distinguish custom values that equal a preset exactly.
+const WIDGET_CUSTOM: u32 = 1 << 31;
+
 /// Device icon and charge size in the BatteryHub taskbar strip. Explorer controls the tray icons.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)]
 pub enum WidgetSize {
-    Small = 80,
+    Small,
     #[default]
-    Normal = 100,
-    Large = 115,
+    Normal,
+    Large,
+    Custom(u32),
 }
 
 impl WidgetSize {
     pub const KEY: &str = "WidgetSizePercent";
     pub const ALL: [Self; 3] = [Self::Small, Self::Normal, Self::Large];
+    pub const CUSTOM_RANGE: std::ops::RangeInclusive<u32> = 60..=150;
 
     pub fn from_setting(value: Option<u32>) -> Self {
-        Self::ALL.into_iter().find(|&size| Some(size as u32) == value).unwrap_or_default()
+        match value {
+            Some(raw) if raw & WIDGET_CUSTOM != 0 && Self::CUSTOM_RANGE.contains(&(raw ^ WIDGET_CUSTOM)) => Self::Custom(raw ^ WIDGET_CUSTOM),
+            Some(80) => Self::Small,
+            Some(115) => Self::Large,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn to_setting(self) -> u32 {
+        self.percent() | if matches!(self, Self::Custom(_)) { WIDGET_CUSTOM } else { 0 }
+    }
+
+    pub fn percent(self) -> u32 {
+        match self {
+            Self::Small => 80,
+            Self::Normal => 100,
+            Self::Large => 115,
+            Self::Custom(percent) => percent.clamp(*Self::CUSTOM_RANGE.start(), *Self::CUSTOM_RANGE.end()),
+        }
     }
 
     pub fn scale(self) -> f32 {
-        self as u32 as f32 / 100.0
+        self.percent() as f32 / 100.0
     }
 }
 
 /// Distance between device groups, in logical pixels at 100% Windows scaling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)]
 pub enum WidgetSpacing {
-    Narrow = 6,
+    Narrow,
     #[default]
-    Normal = 14,
-    Wide = 24,
+    Normal,
+    Wide,
+    Custom(u32),
 }
 
 impl WidgetSpacing {
     pub const KEY: &str = "WidgetSpacing";
     pub const ALL: [Self; 3] = [Self::Narrow, Self::Normal, Self::Wide];
+    pub const CUSTOM_RANGE: std::ops::RangeInclusive<u32> = 0..=40;
 
     pub fn from_setting(value: Option<u32>) -> Self {
-        Self::ALL.into_iter().find(|&spacing| Some(spacing as u32) == value).unwrap_or_default()
+        match value {
+            Some(raw) if raw & WIDGET_CUSTOM != 0 && Self::CUSTOM_RANGE.contains(&(raw ^ WIDGET_CUSTOM)) => Self::Custom(raw ^ WIDGET_CUSTOM),
+            Some(6) => Self::Narrow,
+            Some(24) => Self::Wide,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn to_setting(self) -> u32 {
+        self.dip() | if matches!(self, Self::Custom(_)) { WIDGET_CUSTOM } else { 0 }
+    }
+
+    pub fn dip(self) -> u32 {
+        match self {
+            Self::Narrow => 6,
+            Self::Normal => 14,
+            Self::Wide => 24,
+            Self::Custom(gap) => gap.min(*Self::CUSTOM_RANGE.end()),
+        }
     }
 
     pub fn pixels(self, dpi_scale: f32, vertical: bool) -> i32 {
-        let gap = if vertical && self == Self::Normal { 12 } else { self as u32 };
+        let gap = if vertical && self == Self::Normal { 12 } else { self.dip() };
         (gap as f32 * dpi_scale).round() as i32
     }
 }

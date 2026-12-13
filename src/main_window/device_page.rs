@@ -49,11 +49,6 @@ pub(super) struct DevicePage {
     renaming: bool,
 }
 
-thread_local! {
-    static NAME_EDIT: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
-    static NAME_FONT: RefCell<crate::gui::Fonts> = RefCell::new(crate::gui::Fonts::default());
-}
-
 pub(super) fn start_rename() {
     command(wnd(), RENAME);
 }
@@ -78,7 +73,7 @@ pub(super) fn show(device: DeviceStatus, tab: Tab) -> bool {
         return false;
     }
     let h = wnd();
-    clear_edit();
+    clear_inputs();
     let load_parameters = matches!(tab, Tab::Parameters | Tab::History);
     STATE.with(|slot| {
         let mut s = slot.borrow_mut();
@@ -274,129 +269,26 @@ pub(super) fn command(h: HWND, id: i32) {
             });
         }
         RENAME => {
-            STATE.with(|s| s.borrow_mut().device_page.as_mut().unwrap().renaming = true);
-            create_edit(h, &device.name);
-            surface::sync_device_edit(h);
-            let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(NAME_EDIT.get())) };
+            let commands = inline_edit::Commands { field: NAME, save: SAVE_NAME, cancel: CANCEL_NAME };
+            if inline_edit::open(h, commands, &device.name, 120, WINDOW_STYLE(0)) {
+                STATE.with(|s| s.borrow_mut().device_page.as_mut().unwrap().renaming = true);
+                repaint(h);
+                surface::focus_edit(h, NAME);
+            }
         }
         SAVE_NAME | RESET_NAME | CANCEL_NAME => {
             if id != CANCEL_NAME {
-                let name = if id == SAVE_NAME {
-                    let mut buf = [0; 128];
-                    let len = unsafe { GetWindowTextW(NAME_EDIT.get(), &mut buf) }.max(0) as usize;
-                    Some(String::from_utf16_lossy(&buf[..len]))
-                } else {
-                    None
-                };
+                let name = (id == SAVE_NAME).then(inline_edit::text).flatten();
                 settings::set_name(SETTINGS_KEY, key, name.as_deref());
                 device_action(key, DeviceAction::RefreshName);
             }
-            clear_edit();
+            inline_edit::close();
             let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h)) };
             STATE.with(|s| s.borrow_mut().device_page.as_mut().unwrap().renaming = false);
         }
         _ => {}
     }
     load_options();
-}
-
-pub(super) fn pre_translate(msg: &MSG) -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB};
-    if msg.message != WM_KEYDOWN || msg.hwnd.is_invalid() || msg.hwnd != NAME_EDIT.get() {
-        return false;
-    }
-    let h = wnd();
-    match msg.wParam.0 as u16 {
-        key if key == VK_RETURN.0 => {
-            command(h, SAVE_NAME);
-            repaint(h);
-        }
-        key if key == VK_ESCAPE.0 => {
-            command(h, CANCEL_NAME);
-            repaint(h);
-        }
-        key if key == VK_TAB.0 => unsafe {
-            let _ = SetFocus(Some(h));
-            surface::focus_from_name(h, GetKeyState(VK_SHIFT.0.into()) < 0);
-        },
-        _ => return false,
-    }
-    true
-}
-
-fn create_edit(parent: HWND, name: &str) {
-    unsafe {
-        let Ok(edit) = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("EDIT"),
-            &HSTRING::from(name),
-            WS_CHILD | WS_TABSTOP | WINDOW_STYLE(0x80),
-            0,
-            0,
-            0,
-            0,
-            Some(parent),
-            Some(HMENU(NAME as usize as *mut _)),
-            GetModuleHandleW(None).ok().map(Into::into),
-            None,
-        ) else {
-            return;
-        };
-        NAME_EDIT.set(edit);
-        update_edit_font(GetDpiForWindow(parent));
-        send(edit, 0xc5, 120, 0); // EM_LIMITTEXT
-        send(edit, 0xb1, 0, -1); // EM_SETSEL
-    }
-}
-
-pub(super) fn update_edit_font(dpi: u32) {
-    if has_edit() {
-        let font = NAME_FONT.with(|fonts| fonts.borrow_mut().get(scale(14, dpi.max(96)), 400, crate::gui::Face::Workspace));
-        send(NAME_EDIT.get(), WM_SETFONT, font.0 as usize, 1);
-    }
-}
-
-pub(super) fn has_edit() -> bool {
-    !NAME_EDIT.get().is_invalid()
-}
-
-pub(super) fn clear_edit() {
-    let edit = NAME_EDIT.replace(HWND::default());
-    if !edit.is_invalid() {
-        let _ = unsafe { DestroyWindow(edit) };
-        NAME_FONT.with(|fonts| fonts.borrow_mut().clear());
-    }
-}
-
-pub(super) fn position_edit(bounds: Option<(crate::gui::BoxRect, u32)>) {
-    let edit = NAME_EDIT.get();
-    if edit.is_invalid() {
-        return;
-    }
-    unsafe {
-        if let Some((bounds, dpi)) = bounds {
-            let r = bounds.inset(9, 8);
-            let _ =
-                SetWindowPos(edit, None, scale(r.x, dpi), scale(r.y, dpi), scale(r.w, dpi), scale(r.h, dpi), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            let _ = ShowWindow(edit, SW_HIDE);
-        }
-    }
-}
-
-pub(super) fn color_edit(wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-    use windows::Win32::Graphics::Gdi::{DC_BRUSH, GetStockObject, HDC, SetBkColor, SetDCBrushColor, SetTextColor};
-    if lp.0 != NAME_EDIT.get().0 as isize || lp.0 == 0 {
-        return None;
-    }
-    let c = crate::gui::Theme::workspace_current();
-    unsafe {
-        let dc = HDC(wp.0 as *mut _);
-        SetTextColor(dc, c.text);
-        SetBkColor(dc, c.card);
-        SetDCBrushColor(dc, c.card);
-        Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize))
-    }
 }
 
 pub(super) fn build(p: &mut surface::Page<'_>, page: &DevicePage) {
@@ -440,7 +332,7 @@ pub(super) fn build(p: &mut surface::Page<'_>, page: &DevicePage) {
         });
         p.card(page.renaming.then(|| tr("Name")), |p| {
             if page.renaming {
-                p.name_field(NAME);
+                p.input_field(NAME, None);
                 p.actions(&[(SAVE_NAME, tr("Save"), true), (RESET_NAME, tr("Use the device's own name"), false), (CANCEL_NAME, tr("Cancel"), false)]);
             } else {
                 p.action_row(RENAME, tr("Name"), tr("Rename device..."));

@@ -8517,6 +8517,16 @@ mod tests {
                 assert!(combined < small && combined < narrow && narrow < normal && small < normal && normal < wide);
                 assert_eq!((small_across, narrow_across), (across, across));
                 assert!(render(WidgetSize::Large, WidgetSpacing::Normal).0 > normal);
+
+                let (compact_custom, custom_across) = render(WidgetSize::Custom(64), WidgetSpacing::Custom(0));
+                let (same_size_with_gap, _) = render(WidgetSize::Custom(64), WidgetSpacing::Custom(17));
+                let (same_gap_at_large_size, _) = render(WidgetSize::Custom(143), WidgetSpacing::Custom(17));
+                let (larger_without_gap, _) = render(WidgetSize::Custom(143), WidgetSpacing::Custom(0));
+                let expected_gap = 2 * (17.0 * dpi).round() as i32;
+                assert_eq!(same_size_with_gap - compact_custom, expected_gap);
+                assert_eq!(same_gap_at_large_size - larger_without_gap, expected_gap);
+                assert!(compact_custom < combined && same_gap_at_large_size > normal);
+                assert_eq!(custom_across, across);
             }
         }
         assert_eq!(WidgetSize::from_setting(Some(999)), WidgetSize::Normal);

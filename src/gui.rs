@@ -1117,10 +1117,14 @@ impl<'a> Painter<'a> {
     }
 
     pub fn selector(&mut self, r: BoxRect, label: &str, value: &str, hover: bool, focused: bool, enabled: bool) {
+        self.selector_sized(r, selector_value_width(r.w), label, value, hover, focused, enabled);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn selector_sized(&mut self, r: BoxRect, w: i32, label: &str, value: &str, hover: bool, focused: bool, enabled: bool) {
         let c = self.color;
         let ink = if enabled { c.text } else { c.faint };
         let middle = r.y + r.h / 2;
-        let w = selector_value_width(r.w);
         let control = BoxRect::new(r.right() - w - 3, middle - 17, w, 34);
         self.choice_fill(control, hover && enabled, focused && enabled);
         self.one_line(BoxRect::new(control.x + 9, control.y, w - 29, control.h), value, Text::Body, ink);
