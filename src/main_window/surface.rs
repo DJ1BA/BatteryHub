@@ -28,6 +28,7 @@ const DIVIDER: i32 = 9;
 enum Action {
     Command(i32),
     Device(usize),
+    ChargeDevice(usize),
     Field(i32),
 }
 
@@ -45,7 +46,7 @@ pub(super) struct Interaction {
 impl Interaction {
     pub(super) fn reset_device_inputs(&mut self) {
         for action in [&mut self.focus, &mut self.hover, &mut self.pressed] {
-            if matches!(action, Some(Action::Device(_))) {
+            if matches!(action, Some(Action::Device(_) | Action::ChargeDevice(_))) {
                 *action = None;
             }
         }
@@ -194,6 +195,20 @@ impl Page<'_> {
     pub(super) fn toggle(&mut self, id: i32, title: String) {
         let h = (self.measure.height(&title, Text::Body, self.width - 59) + 10).max(36);
         self.line(h, Kind::Toggle(self.state.checks.contains(&id)), title, Some(Action::Command(id)));
+    }
+
+    fn charge_devices(&mut self) {
+        for (index, device) in self.state.charge_rule_devices.iter().enumerate() {
+            let height = (self.measure.height(&device.title, Text::Body, self.width - 59) + 10).max(36);
+            self.items.push(Row {
+                bounds: BoxRect::new(self.x, self.y, self.width, height),
+                title: device.title.clone(),
+                kind: Kind::Toggle(device.checked),
+                action: Some(Action::ChargeDevice(index)),
+                enabled: device.checked || device.available,
+            });
+            self.y += height;
+        }
     }
 
     pub(super) fn selector(&mut self, id: i32, title: String) {
@@ -411,10 +426,14 @@ fn build_layout(state: &State, width: i32, height: i32) -> Layout {
             }
             if state.charge_rule_tab {
                 page.card(Some(tr("Quick sleep while charging")), |p| {
-                    p.note(tr("Temporarily uses these Windows idle timers while the device is charging. Applies to AC power only."));
-                    p.selector(IDC_CHARGE_RULE_DEVICE, tr("Device"));
+                    p.note(tr("Applies to AC power while any selected device is charging."));
                     p.toggle(IDC_CHARGE_RULE_ENABLED, tr("Enable rule"));
                     p.note(p.text(IDC_CHARGE_RULE_STATUS));
+                });
+                if !state.charge_rule_devices.is_empty() {
+                    page.card(Some(tr("Devices")), |p| p.charge_devices());
+                }
+                page.card(None, |p| {
                     p.selector(IDC_CHARGE_RULE_SLEEP, tr("Sleep after"));
                     p.selector(IDC_CHARGE_RULE_HIBERNATE, tr("Hibernate after"));
                     p.note(p.text(IDC_CHARGE_RULE_HIBERNATE_NOTE));
@@ -940,6 +959,7 @@ fn position(lp: LPARAM, dpi: u32) -> POINT {
 fn dispatch(h: HWND, action: Action) {
     match action {
         Action::Field(id) => focus_edit(h, id),
+        Action::ChargeDevice(index) => toggle_charge_device(index),
         Action::Device(index) => {
             let key = STATE.with(|s| s.borrow().devices.get(index).map(|d| d.key.clone()));
             if let Some(key) = key {

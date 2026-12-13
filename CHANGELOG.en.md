@@ -4,6 +4,11 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.1.11 · December 13, 2026
+
+- Select several devices for **Quick sleep while charging** with switches in **Automation → Charging rules**. One switch enables the rule for the entire selection. Overlapping charging sessions share the original Windows timers, which are restored when the last charging session ends.
+- BatteryHub carries over the device selected in older versions.
+
 ## v1.1.10 · December 13, 2026
 
 - **Settings → Widget** now accepts custom values for icon size and device spacing. Set a size from 60% to 150% and a gap from 0 to 40 px at 100% Windows scaling. Taskbar dimensions can limit the displayed icon size.

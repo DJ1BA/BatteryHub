@@ -4817,6 +4817,14 @@ impl App {
 
     // ---- polling -------------------------------------------------------------------------------
 
+    fn configure_charge_sleep(&mut self, rule: charge_sleep::Rule) {
+        if self.charge_sleep.configure(rule) {
+            self.devchange = true;
+            self.start_poll();
+        }
+        batteryhub::main_window::set_charge_sleep_state(self.charge_sleep.state());
+    }
+
     fn charge_resume(&mut self) {
         self.charge_suspended = false;
         if !self.charge_sleep.needs_resume_read() || self.charge_resume {
@@ -5738,7 +5746,7 @@ fn import_settings(main: HWND) {
     match batteryhub::backup::apply(SETTINGS_KEY, &entries) {
         Ok(()) => {
             with_app(|a| {
-                a.charge_sleep.configure(charge_sleep::Rule::load());
+                a.configure_charge_sleep(charge_sleep::Rule::load());
                 a.refresh_settings();
             });
             backup_message(main, &tr("Settings imported. Restart BatteryHub to apply them."), MB_OK | MB_ICONINFORMATION);
@@ -5900,15 +5908,7 @@ fn prepare_main_window(main: HWND) {
         batteryhub::main_window::set_charge_sleep_state(state);
     }
     batteryhub::main_window::set_charge_sleep_hook(|rule| {
-        with_app(|a| {
-            let enabled = rule.enabled;
-            a.charge_sleep.configure(rule);
-            if enabled && !a.charge_sleep.needs_resume_read() {
-                a.devchange = true;
-                a.start_poll();
-            }
-            batteryhub::main_window::set_charge_sleep_state(a.charge_sleep.state());
-        });
+        with_app(|a| a.configure_charge_sleep(rule));
     });
     batteryhub::main_window::set_refresh_hook(|| {
         with_app(|a| a.manual_refresh(false));

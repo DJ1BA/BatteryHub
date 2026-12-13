@@ -1,5 +1,6 @@
 //! Temporary AC sleep timers, driven by fresh device power reports.
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HLOCAL, LocalFree, WIN32_ERROR};
 use windows::Win32::System::Power::*;
@@ -20,7 +21,7 @@ pub const TIMER_MINUTES: [u32; 14] = [1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 90
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub enabled: bool,
-    pub device: String,
+    pub devices: BTreeSet<String>,
     pub sleep: u32,
     /// Minutes, zero for "Never", or None to leave the existing Windows timer in place.
     pub hibernate: Option<u32>,
@@ -28,22 +29,31 @@ pub struct Rule {
 
 impl Default for Rule {
     fn default() -> Self {
-        Self { enabled: false, device: String::new(), sleep: 5, hibernate: None }
+        Self { enabled: false, devices: BTreeSet::new(), sleep: 5, hibernate: None }
     }
 }
 
 impl Rule {
     pub fn load() -> Self {
-        let Some(value) = util::reg_get_string(SETTINGS, RULE) else { return Self::default() };
-        Self::decode(&value)
+        let Some((1, data)) = install::open(install::HKCU, SETTINGS, false).and_then(|key| key.raw_value(RULE)) else { return Self::default() };
+        let wide: Vec<_> = data.as_chunks::<2>().0.iter().map(|bytes| u16::from_le_bytes(*bytes)).collect();
+        Self::decode(&util::from_wide(&wide))
     }
 
     fn decode(value: &str) -> Self {
-        let mut fields = value.splitn(4, '|');
+        let multi = value.strip_prefix("v2|");
+        let mut fields = multi.unwrap_or(value).splitn(4, '|');
         let enabled = fields.next() == Some("1");
         let sleep = fields.next().and_then(|v| v.parse().ok()).filter(|v| TIMER_MINUTES.contains(v)).unwrap_or(5);
         let hibernate = fields.next().and_then(|v| v.parse().ok()).filter(|v| *v == 0 || TIMER_MINUTES.contains(v));
-        Self { enabled, device: fields.next().unwrap_or_default().into(), sleep, hibernate }
+        let keys = fields.next().unwrap_or_default();
+        let devices = if multi.is_some() {
+            let Some(devices) = decode_devices(keys) else { return Self::default() };
+            devices
+        } else {
+            (!keys.is_empty()).then(|| keys.to_owned()).into_iter().collect()
+        };
+        Self { enabled: enabled && !devices.is_empty(), devices, sleep, hibernate }
     }
 
     pub fn save(&self) -> bool {
@@ -52,8 +62,28 @@ impl Rule {
 
     fn encode(&self) -> String {
         let hibernate = self.hibernate.map_or_else(String::new, |v| v.to_string());
-        format!("{}|{}|{hibernate}|{}", u8::from(self.enabled), self.sleep, self.device)
+        let mut value = format!("v2|{}|{}|{hibernate}|", u8::from(self.enabled), self.sleep);
+        for key in &self.devices {
+            let _ = write!(value, "{}:{key}", key.len());
+        }
+        value
     }
+}
+
+// Device keys may include punctuation and Unicode from Bluetooth names.
+fn decode_devices(mut value: &str) -> Option<BTreeSet<String>> {
+    let mut keys = BTreeSet::new();
+    while !value.is_empty() {
+        let (length, rest) = value.split_once(':')?;
+        let length = length.parse::<usize>().ok()?;
+        let (key, tail) = rest.split_at_checked(length)?;
+        if key.is_empty() {
+            return None;
+        }
+        keys.insert(key.to_owned());
+        value = tail;
+    }
+    Some(keys)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,10 +113,6 @@ impl Charge {
         } else {
             Self::OnBattery
         }
-    }
-
-    fn charging(self) -> bool {
-        matches!(self, Self::Charging | Self::ChargingWithoutLevel)
     }
 }
 
@@ -158,7 +184,7 @@ struct Session {
     restore_pending: bool,
     journal_unreadable: bool,
     error: bool,
-    missed: u8,
+    active: HashMap<String, u8>,
     blocked_devices: HashSet<String>,
 }
 
@@ -174,21 +200,30 @@ impl Session {
             }
         };
         if let Some(original) = original {
+            // After a crash, restore the plan before trusting a fresh charge. The journal
+            // identifies the first device; additional selected devices may have joined it.
+            self.blocked_devices.extend(self.rule.devices.iter().cloned());
             self.blocked_devices.insert(original.device.clone());
             self.original = Some(original);
             self.restore(power);
         }
     }
 
-    fn configure(&mut self, power: &mut impl Power, rule: Rule) {
-        if self.rule.device != rule.device || !rule.enabled {
-            if let Some(original) = &self.original {
-                self.blocked_devices.insert(original.device.clone());
+    fn configure(&mut self, power: &mut impl Power, rule: Rule) -> bool {
+        let refresh = rule.enabled && (!self.rule.enabled || !rule.devices.is_subset(&self.rule.devices));
+        self.active.retain(|key, _| {
+            if rule.enabled && rule.devices.contains(key) {
+                true
+            } else {
+                self.blocked_devices.insert(key.clone());
+                false
             }
-            self.missed = 0;
+        });
+        if self.active.is_empty() {
             self.restore(power);
         }
         self.rule = rule;
+        refresh
     }
 
     fn state(&self) -> State {
@@ -196,51 +231,87 @@ impl Session {
             State::PowerError
         } else if self.original.is_some() {
             State::Active
-        } else if self.blocked_devices.contains(&self.rule.device) {
+        } else if !self.rule.devices.is_empty() && self.rule.devices.iter().all(|key| self.blocked_devices.contains(key)) {
             State::WaitForNewCharge
         } else {
             State::Waiting
         }
     }
 
-    fn observe(&mut self, power: &mut impl Power, charge: Charge, poll: Poll) {
+    fn observe(&mut self, power: &mut impl Power, reading: impl Fn(&str) -> Charge, poll: Poll) {
         if self.journal_unreadable || (self.restore_pending && (poll == Poll::Quick || !self.restore(power))) {
             return;
         }
-        if self.rule.device.is_empty() {
+        self.blocked_devices.retain(|key| reading(key) != Charge::OnBattery);
+        if !self.rule.enabled {
             return;
         }
-        let selected = self.rule.device.as_str();
-        if charge == Charge::OnBattery {
-            self.blocked_devices.remove(selected);
+        // Account for every device in this reading before deciding whether to restore.
+        // Another device can start charging in the same poll that one is unplugged.
+        for key in &self.rule.devices {
+            if self.blocked_devices.contains(key) {
+                continue;
+            }
+            match reading(key) {
+                Charge::OnBattery => {
+                    self.active.remove(key);
+                }
+                charge if charge == Charge::Charging || (charge == Charge::ChargingWithoutLevel && poll != Poll::AfterResume) => {
+                    if let Some(missed) = self.active.get_mut(key) {
+                        *missed = 0;
+                    } else {
+                        self.active.insert(key.clone(), 0);
+                    }
+                }
+                Charge::Full => {
+                    if poll != Poll::AfterResume
+                        && let Some(missed) = self.active.get_mut(key)
+                    {
+                        *missed = 0;
+                    } else {
+                        self.active.remove(key);
+                        self.blocked_devices.insert(key.clone());
+                    }
+                }
+                _ if poll == Poll::AfterResume => {
+                    if self.active.remove(key).is_some() {
+                        self.blocked_devices.insert(key.clone());
+                    }
+                }
+                Charge::Unknown if poll == Poll::Full => {
+                    if let Some(missed) = self.active.get_mut(key) {
+                        *missed += 1;
+                        if *missed >= 2 {
+                            self.active.remove(key);
+                            self.blocked_devices.insert(key.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         if let Some(original) = &self.original {
-            let scheme_changed = power.active_scheme().is_ok_and(|scheme| scheme != original.scheme);
-            let resume_cannot_confirm = poll == Poll::AfterResume && charge != Charge::Charging;
-            if !matches!(charge, Charge::Unknown | Charge::Cached) {
-                self.missed = 0;
-            } else if charge == Charge::Unknown && poll == Poll::Full {
-                self.missed = self.missed.saturating_add(1);
+            if power.active_scheme().is_ok_and(|scheme| scheme != original.scheme) {
+                self.block_active();
             }
-            if scheme_changed || resume_cannot_confirm || charge == Charge::OnBattery || self.missed >= 2 {
-                if charge != Charge::OnBattery {
-                    self.blocked_devices.insert(original.device.clone());
-                }
+            if self.active.is_empty() {
                 self.restore(power);
             }
-        } else if charge == Charge::Full {
-            self.blocked_devices.insert(selected.into());
-        } else if self.rule.enabled && charge.charging() && !self.blocked_devices.contains(selected) {
-            self.apply(power);
+        } else if let Some(device) = self.rule.devices.iter().find(|key| self.active.contains_key(*key)).cloned() {
+            self.apply(power, device);
         }
     }
 
-    fn apply(&mut self, power: &mut impl Power) {
+    fn block_active(&mut self) {
+        self.blocked_devices.extend(self.active.drain().map(|(key, _)| key));
+    }
+
+    fn apply(&mut self, power: &mut impl Power, device: String) {
         let result: Result<()> = (|| {
             let scheme = power.active_scheme()?;
             let sleep = power.read(scheme, SLEEP)?;
             let hibernate = if power.hibernate_enabled() { self.rule.hibernate.map(|_| power.read(scheme, HIBERNATE)).transpose()? } else { None };
-            let snapshot = Snapshot { scheme, sleep, hibernate, device: self.rule.device.clone() };
+            let snapshot = Snapshot { scheme, sleep, hibernate, device };
             power.journal(&snapshot)?;
             self.original = Some(snapshot);
             power.write(scheme, SLEEP, self.rule.sleep * 60)?;
@@ -252,7 +323,7 @@ impl Session {
         match result {
             Ok(()) => self.error = false,
             Err(error) => {
-                self.blocked_devices.insert(self.rule.device.clone());
+                self.block_active();
                 self.restore(power);
                 self.note_error(&error);
             }
@@ -272,7 +343,7 @@ impl Session {
                 self.original = None;
                 self.restore_pending = false;
                 self.error = false;
-                self.missed = 0;
+                self.active.clear();
                 true
             }
             Err(error) => {
@@ -303,25 +374,30 @@ impl Controller {
         }
     }
 
-    pub fn configure(&mut self, rule: Rule) {
-        if self.available {
-            self.session.configure(&mut WindowsPower, rule);
-        }
+    pub fn configure(&mut self, rule: Rule) -> bool {
+        self.available && self.session.configure(&mut WindowsPower, rule)
     }
 
     pub fn observe(&mut self, readings: &[DeviceStatus], poll: Poll, matches_device: impl Fn(&str, &str) -> bool) {
         if !self.available || (!self.session.rule.enabled && self.session.original.is_none() && self.session.blocked_devices.is_empty()) {
             return;
         }
-        let charge = readings.iter().filter(|r| matches_device(&r.key, &self.session.rule.device)).map(Charge::from_reading).max_by_key(|c| match c {
-            Charge::Unknown => 0,
-            Charge::Cached => 1,
-            Charge::OnBattery => 2,
-            Charge::ChargingWithoutLevel => 3,
-            Charge::Charging => 4,
-            Charge::Full => 5,
-        });
-        self.session.observe(&mut WindowsPower, charge.unwrap_or(Charge::Unknown), poll);
+        let reading = |selected: &str| {
+            readings
+                .iter()
+                .filter(|r| matches_device(&r.key, selected))
+                .map(Charge::from_reading)
+                .max_by_key(|c| match c {
+                    Charge::Unknown => 0,
+                    Charge::Cached => 1,
+                    Charge::OnBattery => 2,
+                    Charge::ChargingWithoutLevel => 3,
+                    Charge::Charging => 4,
+                    Charge::Full => 5,
+                })
+                .unwrap_or(Charge::Unknown)
+        };
+        self.session.observe(&mut WindowsPower, reading, poll);
     }
 
     pub fn needs_resume_read(&self) -> bool {
@@ -505,7 +581,86 @@ mod tests {
     }
 
     fn rule() -> Rule {
-        Rule { device: "device|id".into(), enabled: true, hibernate: Some(20), ..Rule::default() }
+        Rule { devices: ["device|id".into()].into(), enabled: true, hibernate: Some(20), ..Rule::default() }
+    }
+
+    fn two_devices() -> Rule {
+        Rule { devices: ["mouse".into(), "headset".into()].into(), ..rule() }
+    }
+
+    #[test]
+    fn existing_selection_migrates_and_multiple_unicode_keys_round_trip() {
+        assert_eq!(Rule::decode("1|5|20|device|id"), rule());
+        let configured = Rule { devices: ["usb:mouse".into(), "ble:Клавиатура|лапки::".into()].into(), ..rule() };
+        assert_eq!(Rule::decode(&configured.encode()), configured);
+        assert_eq!(Rule::decode("v2|1|5|20|1:я"), Rule::default());
+        assert!(!Rule::decode("1|5||").enabled);
+    }
+
+    #[test]
+    fn two_of_three_devices_share_one_snapshot_until_the_last_one_unplugs() {
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: two_devices(), ..Session::default() };
+        let mut observe = |mouse, headset| {
+            session.observe(
+                &mut power,
+                |key| match key {
+                    "mouse" => mouse,
+                    "headset" => headset,
+                    _ => Charge::Charging,
+                },
+                Poll::Full,
+            );
+            (power.first_plan(), power.saves)
+        };
+        assert_eq!(observe(Charge::OnBattery, Charge::OnBattery), ((2700, 0), 0));
+        assert_eq!(observe(Charge::Charging, Charge::OnBattery), ((300, 1200), 1));
+        assert_eq!(observe(Charge::Charging, Charge::Charging), ((300, 1200), 1));
+        assert_eq!(observe(Charge::OnBattery, Charge::Charging), ((300, 1200), 1));
+        assert_eq!(observe(Charge::OnBattery, Charge::OnBattery), ((2700, 0), 1));
+    }
+
+    #[test]
+    fn deselection_and_same_poll_handoff_do_not_restore_another_devices_timers() {
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: two_devices(), ..Session::default() };
+        session.observe(&mut power, |key| if key == "mouse" { Charge::Charging } else { Charge::OnBattery }, Poll::Full);
+        session.observe(&mut power, |key| if key == "headset" { Charge::Charging } else { Charge::OnBattery }, Poll::Full);
+        session.configure(&mut power, Rule { devices: ["headset".into()].into(), ..two_devices() });
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        session.configure(&mut power, Rule { devices: BTreeSet::new(), enabled: false, ..two_devices() });
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
+    fn resume_keeps_the_plan_for_a_freshly_charging_device_and_blocks_the_full_one() {
+        let mut power = TestPower::new(0, 1800);
+        let mut session = Session { rule: two_devices(), ..Session::default() };
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        session.observe(&mut power, |key| if key == "mouse" { Charge::Full } else { Charge::Charging }, Poll::AfterResume);
+        assert_eq!(power.first_plan(), (300, 1200));
+        session.observe(&mut power, |key| if key == "mouse" { Charge::Charging } else { Charge::Unknown }, Poll::AfterResume);
+        assert_eq!(power.first_plan(), (0, 1800));
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        assert_eq!(power.saves, 1);
+    }
+
+    #[test]
+    fn restart_recovers_the_shared_plan_before_accepting_new_charging_sessions() {
+        let mut power = TestPower::new(2700, 0);
+        let mut old = Session { rule: two_devices(), ..Session::default() };
+        old.observe(&mut power, |key| if key == "mouse" { Charge::Charging } else { Charge::Unknown }, Poll::Full);
+        old.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        drop(old);
+        let mut restarted = Session::default();
+        restarted.initialize(&mut power, two_devices());
+        assert_eq!(power.first_plan(), (2700, 0));
+        restarted.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        assert_eq!(power.saves, 1);
+        restarted.observe(&mut power, |key| if key == "headset" { Charge::OnBattery } else { Charge::Charging }, Poll::Quick);
+        restarted.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        assert_eq!(power.saves, 2);
     }
 
     #[test]
@@ -521,7 +676,7 @@ mod tests {
         assert_eq!(Charge::from_reading(&DeviceStatus { charge_reported: true, ..level }), Charge::OnBattery);
         let mut power = TestPower::new(2700, 0);
         let mut session = Session { rule: Rule { enabled: false, ..rule() }, ..Session::default() };
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.saves, 0);
     }
 
@@ -530,13 +685,13 @@ mod tests {
         for (sleep, hibernate) in [(2700, 0), (1800, 63), (0, 2700)] {
             let mut power = TestPower::new(sleep, hibernate);
             let mut session = Session { rule: rule(), ..Session::default() };
-            session.observe(&mut power, Charge::Charging, Poll::Full);
+            session.observe(&mut power, |_| Charge::Charging, Poll::Full);
             assert_eq!(power.first_plan(), (300, 1200));
-            session.observe(&mut power, Charge::Unknown, Poll::Full);
-            session.observe(&mut power, Charge::Unknown, Poll::Quick);
+            session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
+            session.observe(&mut power, |_| Charge::Unknown, Poll::Quick);
             assert_eq!(power.first_plan(), (300, 1200));
-            session.observe(&mut power, Charge::Charging, Poll::Full);
-            session.observe(&mut power, Charge::OnBattery, Poll::Quick);
+            session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+            session.observe(&mut power, |_| Charge::OnBattery, Poll::Quick);
             assert_eq!(power.first_plan(), (sleep, hibernate));
             assert_eq!(power.saves, 1);
             assert!(power.original.is_none());
@@ -550,12 +705,12 @@ mod tests {
         let mut power = TestPower::new(2700, 900);
         power.hibernate_enabled = false;
         let mut session = Session { rule, ..Session::default() };
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.first_plan(), (300, 900));
         assert_eq!(power.original.as_ref().unwrap().hibernate, None);
-        session.observe(&mut power, Charge::OnBattery, Poll::Full);
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Full);
         power.hibernate_enabled = true;
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.first_plan(), (300, 0));
         assert!(session.restore(&mut power));
         assert_eq!(power.first_plan(), (2700, 900));
@@ -566,16 +721,16 @@ mod tests {
         for reading in [Charge::Full, Charge::Unknown, Charge::ChargingWithoutLevel] {
             let mut power = TestPower::new(2700, 0);
             let mut session = Session { rule: rule(), ..Session::default() };
-            session.observe(&mut power, Charge::Charging, Poll::Full);
-            session.observe(&mut power, Charge::Full, Poll::Full);
+            session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+            session.observe(&mut power, |_| Charge::Full, Poll::Full);
             assert_eq!(power.first_plan(), (300, 1200));
-            session.observe(&mut power, reading, Poll::AfterResume);
+            session.observe(&mut power, |_| reading, Poll::AfterResume);
             assert_eq!(power.first_plan(), (2700, 0));
-            session.observe(&mut power, Charge::Full, Poll::Full);
-            session.observe(&mut power, Charge::Charging, Poll::Full);
+            session.observe(&mut power, |_| Charge::Full, Poll::Full);
+            session.observe(&mut power, |_| Charge::Charging, Poll::Full);
             assert_eq!(power.saves, 1);
-            session.observe(&mut power, Charge::OnBattery, Poll::Quick);
-            session.observe(&mut power, Charge::Charging, Poll::Full);
+            session.observe(&mut power, |_| Charge::OnBattery, Poll::Quick);
+            session.observe(&mut power, |_| Charge::Charging, Poll::Full);
             assert_eq!(power.saves, 2);
         }
     }
@@ -584,12 +739,12 @@ mod tests {
     fn resume_with_active_charge_keeps_the_snapshot_and_two_full_misses_restore_it() {
         let mut power = TestPower::new(2700, 0);
         let mut session = Session { rule: rule(), ..Session::default() };
-        session.observe(&mut power, Charge::Charging, Poll::Full);
-        session.observe(&mut power, Charge::Charging, Poll::AfterResume);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::AfterResume);
         assert_eq!(session.state(), State::Active);
-        session.observe(&mut power, Charge::Unknown, Poll::Full);
+        session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
         assert_eq!(session.state(), State::Active);
-        session.observe(&mut power, Charge::Unknown, Poll::Full);
+        session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
         assert_eq!(power.first_plan(), (2700, 0));
         assert_eq!(power.saves, 1);
     }
@@ -598,29 +753,29 @@ mod tests {
     fn disable_change_device_exit_and_crash_restore_the_saved_plan() {
         let mut power = TestPower::new(2700, 0);
         let mut session = Session { rule: rule(), ..Session::default() };
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         session.configure(&mut power, Rule { enabled: false, ..rule() });
         assert_eq!(power.first_plan(), (2700, 0));
         session.configure(&mut power, rule());
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.first_plan(), (2700, 0));
-        session.observe(&mut power, Charge::OnBattery, Poll::Full);
-        session.observe(&mut power, Charge::Charging, Poll::Full);
-        session.configure(&mut power, Rule { device: "other".into(), ..rule() });
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        session.configure(&mut power, Rule { devices: ["other".into()].into(), ..rule() });
         assert_eq!(power.first_plan(), (2700, 0));
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert!(session.restore(&mut power));
         assert_eq!(power.first_plan(), (2700, 0));
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         drop(session);
         power.active = SECOND;
         let mut restarted = Session::default();
-        restarted.initialize(&mut power, Rule { device: "other".into(), ..rule() });
+        restarted.initialize(&mut power, Rule { devices: ["other".into()].into(), ..rule() });
         assert_eq!(power.first_plan(), (2700, 0));
         assert_eq!(power.read(SECOND, SLEEP).unwrap(), 3600);
         assert_eq!(power.active, SECOND);
         assert_eq!(power.reloads, 7);
-        restarted.observe(&mut power, Charge::Charging, Poll::Full);
+        restarted.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.read(SECOND, SLEEP).unwrap(), 3600);
     }
 
@@ -629,24 +784,24 @@ mod tests {
         let mut power = TestPower::new(0, 2700);
         let mut session = Session { rule: rule(), ..Session::default() };
         power.fail_journal = true;
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.first_plan(), (0, 2700));
         power.fail_journal = false;
         power.fail_write = Some((HIBERNATE, 1200));
-        session.observe(&mut power, Charge::OnBattery, Poll::Full);
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.first_plan(), (0, 2700));
         assert!(power.original.is_none());
         power.fail_write = None;
-        session.observe(&mut power, Charge::OnBattery, Poll::Full);
-        session.observe(&mut power, Charge::Charging, Poll::Full);
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Full);
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         power.fail_write = Some((SLEEP, 0));
-        session.observe(&mut power, Charge::OnBattery, Poll::Full);
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Full);
         assert_eq!(power.first_plan(), (300, 2700));
         assert_eq!(session.state(), State::PowerError);
         assert!(power.original.is_some());
         power.fail_write = None;
-        session.observe(&mut power, Charge::Unknown, Poll::Full);
+        session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
         assert_eq!(power.first_plan(), (0, 2700));
         assert!(power.original.is_none());
     }

@@ -53,7 +53,6 @@ const IDC_RULES_ACTIVE: i32 = 114;
 const TAB_PRESET_RULES: i32 = 172;
 const TAB_CHARGE_RULE: i32 = 173;
 const IDC_CHARGE_RULE_ENABLED: i32 = 174;
-const IDC_CHARGE_RULE_DEVICE: i32 = 175;
 const IDC_CHARGE_RULE_SLEEP: i32 = 176;
 const IDC_CHARGE_RULE_HIBERNATE: i32 = 177;
 const IDC_CHARGE_RULE_STATUS: i32 = 178;
@@ -135,7 +134,7 @@ struct State {
     dark: bool,
     devices: Vec<crate::device::DeviceStatus>,
     charge_rule_tab: bool,
-    charge_rule_devices: Vec<String>,
+    charge_rule_devices: Vec<ChargeRuleDevice>,
     charge_sleep_state: crate::charge_sleep::State,
     text: HashMap<i32, String>,
     checks: HashSet<i32>,
@@ -145,6 +144,13 @@ struct State {
     advanced_open: bool,
     about_open: bool,
     widget_custom: Option<widget_custom::Setting>,
+}
+
+struct ChargeRuleDevice {
+    key: String,
+    title: String,
+    checked: bool,
+    available: bool,
 }
 
 thread_local! {
@@ -707,41 +713,25 @@ fn switch_automation_tab(charging: bool) {
 }
 
 fn refresh_charge_rule() {
-    use crate::charge_sleep::{Charge, Rule, State as RuleState, TIMER_MINUTES};
+    use crate::charge_sleep::{Rule, State as RuleState, TIMER_MINUTES};
     let rule = Rule::load();
     let minutes: Vec<String> = TIMER_MINUTES.iter().map(|m| trf("{n} min", &[("n", &m.to_string())])).collect();
     STATE.with(|slot| {
         let mut state = slot.borrow_mut();
-        let device = state.devices.iter().find(|d| d.key == rule.device);
-        let capable = device.is_some_and(|d| Charge::from_reading(d) != Charge::Unknown);
-        let mut labels = vec![tr("Choose a device")];
-        let mut keys = vec![String::new()];
-        for d in state.devices.iter().filter(|d| !d.key.starts_with("demo:")) {
-            labels.push(d.name.clone());
-            keys.push(d.key.clone());
+        let rows = charge_device_rows(&state.devices, &rule);
+        if !state.charge_rule_devices.iter().map(|d| &d.key).eq(rows.iter().map(|d| &d.key)) {
+            state.interaction.reset_device_inputs();
         }
-        let device_index = keys.iter().position(|key| *key == rule.device).unwrap_or_else(|| {
-            let name = crate::settings::known(SETTINGS_KEY)
-                .into_iter()
-                .find(|(key, _)| *key == rule.device)
-                .and_then(|(_, line)| crate::dashboard::decode_status(&line))
-                .map_or_else(|| tr("Selected device is offline"), |(d, _)| d.name);
-            labels.push(name);
-            keys.push(rule.device.clone());
-            keys.len() - 1
-        });
+        state.charge_rule_devices = rows;
         let status = match state.charge_sleep_state {
             RuleState::PowerError => tr("Could not change the Windows power timers. BatteryHub will retry any pending restoration."),
             RuleState::Active => tr("Active. Timer changes apply the next time charging starts."),
-            _ if rule.device.is_empty() => tr("Choose a device to use this rule."),
-            _ if device.is_none_or(|d| !d.connected || d.asleep) => tr("Waiting for a fresh reading from this device."),
-            _ if !capable => tr("This device does not report a reliable charging state. The rule is unavailable for it."),
+            _ if state.charge_rule_devices.is_empty() => tr("BatteryHub: no devices found"),
+            _ if rule.devices.is_empty() => tr("Select one or more devices."),
             _ if !rule.enabled => String::new(),
             RuleState::WaitForNewCharge => tr("Waiting for a new charging session."),
             _ => tr("Waiting for charging to begin."),
         };
-        state.charge_rule_devices = keys;
-        state.choices.insert(IDC_CHARGE_RULE_DEVICE, surface::Choice { labels, selected: device_index });
         state.choices.insert(
             IDC_CHARGE_RULE_SLEEP,
             surface::Choice { labels: minutes.clone(), selected: TIMER_MINUTES.iter().position(|v| *v == rule.sleep).unwrap_or(3) },
@@ -767,13 +757,55 @@ fn refresh_charge_rule() {
         );
     });
     set_checked(IDC_CHARGE_RULE_ENABLED, rule.enabled);
-    enable(
-        IDC_CHARGE_RULE_ENABLED,
-        rule.enabled
-            || STATE.with(|s| {
-                s.borrow().devices.iter().any(|d| d.key == rule.device && crate::charge_sleep::Charge::from_reading(d) != crate::charge_sleep::Charge::Unknown)
-            }),
-    );
+    enable(IDC_CHARGE_RULE_ENABLED, !rule.devices.is_empty());
+}
+
+fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge_sleep::Rule) -> Vec<ChargeRuleDevice> {
+    let mut rows: Vec<_> = live
+        .iter()
+        .filter(|d| !d.key.starts_with("demo:"))
+        .map(|d| {
+            let reason = if !d.connected {
+                Some(tr("disconnected"))
+            } else if d.asleep {
+                Some(tr("asleep"))
+            } else if !d.charge_reported {
+                Some(tr("Charging status unavailable"))
+            } else {
+                None
+            };
+            let title = reason.map_or_else(|| d.name.clone(), |reason| format!("{} · {reason}", d.name));
+            ChargeRuleDevice { key: d.key.clone(), title, checked: rule.devices.contains(&d.key), available: d.charge_reported }
+        })
+        .collect();
+    let offline: Vec<_> = rule.devices.iter().filter(|key| !rows.iter().any(|row| row.key.as_str() == key.as_str())).collect();
+    if !offline.is_empty() {
+        let known: HashMap<_, _> = crate::settings::known(SETTINGS_KEY).into_iter().collect();
+        rows.extend(offline.into_iter().map(|key| {
+            let title = known
+                .get(key)
+                .and_then(|line| crate::dashboard::decode_status(line))
+                .map_or_else(|| tr("Selected device is offline"), |(d, _)| format!("{} · {}", d.name, tr("disconnected")));
+            ChargeRuleDevice { key: key.clone(), title, checked: true, available: false }
+        }));
+    }
+    rows
+}
+
+fn toggle_charge_device(index: usize) {
+    let Some((key, available)) = STATE.with(|s| s.borrow().charge_rule_devices.get(index).map(|d| (d.key.clone(), d.available))) else { return };
+    let mut rule = crate::charge_sleep::Rule::load();
+    if !rule.devices.remove(&key) {
+        if !available {
+            return;
+        }
+        rule.devices.insert(key);
+    }
+    if rule.devices.is_empty() {
+        rule.enabled = false;
+    }
+    store_charge_rule(rule);
+    repaint(wnd());
 }
 
 fn save_charge_rule(id: i32) {
@@ -781,13 +813,6 @@ fn save_charge_rule(id: i32) {
     let mut rule = Rule::load();
     match id {
         IDC_CHARGE_RULE_ENABLED => rule.enabled = checked(id),
-        IDC_CHARGE_RULE_DEVICE => {
-            let i = selected(id);
-            rule.device = STATE.with(|s| s.borrow().charge_rule_devices.get(i).cloned()).unwrap_or_default();
-            if rule.device.is_empty() {
-                rule.enabled = false;
-            }
-        }
         IDC_CHARGE_RULE_SLEEP => {
             if let Some(minutes) = TIMER_MINUTES.get(selected(id)) {
                 rule.sleep = *minutes;
@@ -802,6 +827,10 @@ fn save_charge_rule(id: i32) {
         }
         _ => return,
     }
+    store_charge_rule(rule);
+}
+
+fn store_charge_rule(rule: crate::charge_sleep::Rule) {
     if rule.save() {
         CHARGE_SLEEP_HOOK.with(|h| {
             if let Some(f) = h.borrow().as_ref() {
@@ -868,7 +897,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     SEC_OVERVIEW | SEC_RULES | SEC_SETTINGS | SEC_UPDATE | SEC_HELP => switch_section(id),
                     TAB_PRESET_RULES | TAB_CHARGE_RULE => switch_automation_tab(id == TAB_CHARGE_RULE),
                     IDC_CHARGE_RULE_ENABLED => save_charge_rule(id),
-                    IDC_CHARGE_RULE_DEVICE | IDC_CHARGE_RULE_SLEEP | IDC_CHARGE_RULE_HIBERNATE if code == CBN_SELCHANGE => save_charge_rule(id),
+                    IDC_CHARGE_RULE_SLEEP | IDC_CHARGE_RULE_HIBERNATE if code == CBN_SELCHANGE => save_charge_rule(id),
                     STAB_APP | STAB_WIDGET => {
                         STATE.with(|s| {
                             let mut s = s.borrow_mut();
