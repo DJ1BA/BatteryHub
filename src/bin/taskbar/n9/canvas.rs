@@ -764,6 +764,20 @@ mod tests {
         r
     }
 
+    fn add_rule_fixture() {
+        let rule = DRAFT.with(|slot| {
+            let mut draft = slot.borrow_mut();
+            assert!(draft.preferences.rules.is_empty());
+            let rule = GameRule::new("EditorTest.exe", draft.preferences.fps);
+            draft.preferences.rules.push(rule.clone());
+            rule
+        });
+        STATE.with(|slot| slot.borrow_mut().preferences.rules.push(rule));
+        fill_rule_list();
+        load_rule_fields();
+        layout_rule_editor();
+    }
+
     fn viewport_shows(h: HWND, id: i32) -> bool {
         let bounds = rows().into_iter().find(|row| row.id == id).unwrap().bounds;
         let dpi = unsafe { GetDpiForWindow(h) }.max(96);
@@ -914,6 +928,7 @@ mod tests {
         assert!(initial_save.bottom <= window_rect(owner).bottom);
         assert!(window_rect(viewport).bottom <= window_rect(fixed_footer).top);
 
+        add_rule_fixture();
         send(automation, WM_COMMAND, RULE_MORE as usize);
         assert!(rows().iter().any(|r| r.id == RULE_MOUSE));
         let initial_content = window_rect(automation);
@@ -984,6 +999,7 @@ mod tests {
         assert!(!item(RULE_NAME).is_invalid());
         assert!(!footer::button(SAVE).is_invalid());
         assert!(!rows().iter().any(|r| r.id == RULE_MOUSE));
+        add_rule_fixture();
         send(automation, WM_COMMAND, RULE_MORE as usize);
         assert!(rows().iter().any(|r| r.id == RULE_MOUSE));
         let viewport = unsafe { GetParent(automation).unwrap() };

@@ -685,7 +685,7 @@ fn transition(h: HWND) {
 /// editor and this window always show and change the same automation.
 fn refresh_rules() {
     let state = RULES_STATE_HOOK.with(|h| h.borrow().as_ref().map(|f| f()));
-    let (auto, paused, active) = state.unwrap_or((true, dword("N9AutomationPaused").unwrap_or(0) != 0, None));
+    let (auto, paused, active) = state.unwrap_or((false, dword("N9AutomationPaused").unwrap_or(0) != 0, None));
     set_checked(IDC_RULES_ENABLED, auto);
     set_checked(IDC_RULES_PAUSE, paused);
     let line = match active {

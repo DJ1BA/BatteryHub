@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use batteryhub::drivers::atk_serial::{N9_FPS_BANDS, N9_MAIN_BANDS, N9Bands, apply_n9_eq, read_n9_eq};
+use batteryhub::drivers::atk_serial::{N9_FPS_BANDS, N9Bands, apply_n9_eq, read_n9_eq};
 use batteryhub::i18n::{tr, trf};
 use batteryhub::util::{reg_get_string, reg_set_string};
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -110,11 +110,11 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            profiles: vec![Preset { id: FPS, name: "FPS Games".into(), bands: N9_FPS_BANDS }, Preset { id: MAIN, name: "Main".into(), bands: N9_MAIN_BANDS }],
+            profiles: vec![Preset { id: MAIN, name: "Main".into(), bands: [0; 10] }, Preset { id: FPS, name: "FPS Games".into(), bands: N9_FPS_BANDS }],
             fps: FPS,
             main: MAIN,
-            auto: true,
-            rules: vec![GameRule::new("RainbowSix.exe", FPS)],
+            auto: false,
+            rules: Vec::new(),
         }
     }
 }
@@ -509,7 +509,7 @@ impl State {
             // "No change": the rule leaves the headset preset as it is.
             return if r.no_headset { None } else { Some(r.preset) };
         }
-        self.scanned.then(|| self.fallback_target())
+        (self.scanned && !self.preferences.rules.is_empty()).then(|| self.fallback_target())
     }
 
     /// Where to return when no rule matches: the normal Main profile, or the profile that was
@@ -548,8 +548,16 @@ impl State {
         }
     }
 
+    fn select_manually(&mut self, id: PresetId) {
+        if self.preferences.profile(id).is_some() {
+            self.manual = Some(id);
+            self.pending = Some(id);
+            self.retry_at = None;
+        }
+    }
+
     fn work(&mut self, scan: bool) -> Option<Work> {
-        if scan && self.preferences.auto && !self.paused {
+        if scan && self.preferences.auto && !self.paused && !self.preferences.rules.is_empty() {
             // Only subscribe to the foreground window when a "focus" rule exists.
             if self.preferences.rules.iter().any(|r| r.trigger == Trigger::Focus) {
                 self.focus = foreground_exe();
@@ -604,7 +612,10 @@ const PAUSED_VALUE: &str = "N9AutomationPaused";
 
 fn set_timer(main: HWND) {
     unsafe {
-        if STATE.with(|s| s.borrow().preferences.auto) {
+        if STATE.with(|s| {
+            let s = s.borrow();
+            s.preferences.auto && !s.preferences.rules.is_empty()
+        }) {
             SetTimer(Some(main), TIMER, PROCESS_CHECK_MS, None);
         } else {
             let _ = KillTimer(Some(main), TIMER);
@@ -746,17 +757,7 @@ pub fn tick(main: HWND, connected: bool, scan: bool) {
 }
 
 pub fn select(main: HWND, id: PresetId) {
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.preferences.profile(id).is_none() {
-            return;
-        }
-        if s.preferences.auto {
-            s.manual = Some(id);
-        }
-        s.pending = Some(id);
-        s.retry_at = None;
-    });
+    STATE.with(|s| s.borrow_mut().select_manually(id));
     tick(main, true, false);
 }
 
@@ -847,13 +848,34 @@ pub fn pre_translate(msg: &windows::Win32::UI::WindowsAndMessaging::MSG) -> bool
 mod tests {
     use super::*;
 
+    fn game_preferences() -> Preferences {
+        Preferences { auto: true, rules: vec![GameRule::new("RainbowSix.exe", FPS)], ..Default::default() }
+    }
+
+    #[test]
+    fn fresh_settings_offer_two_presets_and_apply_neither_automatically() {
+        let mut state = State::default();
+        assert_eq!(state.preferences.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Main", "FPS Games"]);
+        assert_eq!(state.preferences.profile(state.preferences.main).unwrap().bands, [0; 10]);
+        assert!(!state.preferences.auto && state.preferences.rules.is_empty());
+        assert_eq!(Preferences::parse(&state.preferences.to_text()), Some(state.preferences.clone()));
+        state.update_games(&siege());
+        assert_eq!(state.desired(), None);
+        assert!(!matches!(state.work(true), Some(Work::Apply(_, _))));
+        state.select_manually(FPS);
+        assert!(matches!(state.work(false), Some(Work::Apply(FPS, _))));
+        state.preferences.auto = true;
+        state.manual = None;
+        assert_eq!(state.desired(), None, "enabling an empty rule list leaves the headset alone");
+    }
+
     fn siege() -> Vec<String> {
         vec!["RainbowSix.exe".into()]
     }
 
     #[test]
     fn process_transition_ends_manual_override() {
-        let mut state = State::default();
+        let mut state = State { preferences: game_preferences(), ..Default::default() };
         state.update_games(&[]);
         assert_eq!(state.desired(), Some(MAIN));
         state.update_games(&siege());
@@ -868,7 +890,7 @@ mod tests {
 
     #[test]
     fn most_recently_launched_game_wins_and_manual_overrides_until_transition() {
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.profiles.push(Preset { id: 8, name: "Story".into(), bands: [3; 10] });
         prefs.rules.push(GameRule::new("Story.exe", 8));
         let mut state = State { preferences: prefs, ..Default::default() };
@@ -889,7 +911,7 @@ mod tests {
 
     #[test]
     fn pause_stops_game_switching_but_keeps_manual_choice() {
-        let mut state = State::default();
+        let mut state = State { preferences: game_preferences(), ..Default::default() };
         state.update_games(&siege());
         assert_eq!(state.desired(), Some(FPS));
         state.set_paused(true);
@@ -904,7 +926,7 @@ mod tests {
 
     #[test]
     fn stale_pending_is_replaced_by_the_relevant_assignment() {
-        let mut state = State::default();
+        let mut state = State { preferences: game_preferences(), ..Default::default() };
         state.update_games(&siege());
         state.pending = Some(FPS); // queued while the port was busy
         state.busy = true;
@@ -919,7 +941,7 @@ mod tests {
 
     #[test]
     fn game_launch_flag_is_set_once_per_launch() {
-        let mut state = State::default();
+        let mut state = State { preferences: game_preferences(), ..Default::default() };
         state.update_games(&[]);
         assert!(!state.game_launched);
         state.update_games(&siege());
@@ -936,7 +958,11 @@ mod tests {
     fn preferences_migrate_and_keep_new_presets_and_assigned_ids() {
         let old = "1\nFPS Games\t-5,-4,-3,-2,-1,0,1,2,1,0\nMain\t2,2,1,0,-1,0,1,1,0,0\nRainbowSix.exe\nRAINBOWSIX.EXE";
         let mut prefs = Preferences::parse(old).unwrap();
-        assert_eq!(prefs, Preferences::default());
+        assert!(prefs.auto);
+        assert_eq!((prefs.fps, prefs.main), (FPS, MAIN));
+        assert_eq!(prefs.profiles.iter().map(|preset| preset.id).collect::<Vec<_>>(), vec![FPS, MAIN]);
+        assert_eq!(prefs.profile(MAIN).unwrap().bands, batteryhub::drivers::atk_serial::N9_MAIN_BANDS);
+        assert_eq!(prefs.rules, game_preferences().rules);
         assert!(Preferences::parse(&old.replace("-5,", "-13,")).is_none());
         assert!(Preferences::parse(&old.replace("RainbowSix.exe", "RainbowSix")).is_none());
         prefs.profiles.push(Preset { id: 8, name: "Story game".into(), bands: [3; 10] });
@@ -956,7 +982,7 @@ mod tests {
         let p3 = Preferences::parse(v3).unwrap();
         assert_eq!(p3.rules[0].exes, vec!["RainbowSix.exe".to_string()]);
         // v4 with multiple exes, focus, priority, mouse, restore round-trips.
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.rules[0].preset = MAIN;
         prefs.rules[0].exes = vec!["RainbowSix.exe".into(), "R6.exe".into()];
         prefs.rules[0].trigger = Trigger::Focus;
@@ -976,7 +1002,7 @@ mod tests {
 
     #[test]
     fn focus_loss_returns_to_main_and_previous_restore_keeps_the_old_profile() {
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.rules[0].trigger = Trigger::Focus;
         let mut state = State { preferences: prefs, ..Default::default() };
         state.update_games(&[]);
@@ -992,7 +1018,7 @@ mod tests {
         assert_eq!(state.active_rule(), None);
 
         // Restore::Previous returns to the profile targeted before the rule fired, not Main.
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.rules[0].trigger = Trigger::Focus;
         prefs.rules[0].restore = Restore::Previous;
         let mut state = State { preferences: prefs, ..Default::default() };
@@ -1015,7 +1041,7 @@ mod tests {
 
     #[test]
     fn fallback_restore_always_returns_to_main() {
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.rules[0].restore = Restore::Fallback;
         let mut state = State { preferences: prefs, ..Default::default() };
         state.update_games(&[]);
@@ -1028,7 +1054,7 @@ mod tests {
 
     #[test]
     fn output_follows_the_winning_rule_and_disappears_with_it() {
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.rules[0].output = Some(OutputRef { id: "{0}.n9".into(), name: "Speakers (N9 Ultra)".into() });
         prefs.profiles.push(Preset { id: 8, name: "Story".into(), bands: [3; 10] });
         let mut second = GameRule::new("Story.exe", 8);
@@ -1048,7 +1074,7 @@ mod tests {
 
     #[test]
     fn priority_then_focus_then_order_picks_the_winning_rule() {
-        let mut prefs = Preferences::default();
+        let mut prefs = game_preferences();
         prefs.profiles.push(Preset { id: 8, name: "Story".into(), bands: [3; 10] });
         let mut low = GameRule::new("RainbowSix.exe", FPS);
         low.priority = 40;

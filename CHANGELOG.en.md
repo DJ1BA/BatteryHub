@@ -4,6 +4,11 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.1.12 · December 13, 2026
+
+- Fresh installs start with game automation disabled and an empty rule list. **Main** is a flat EQ preset, and **FPS Games** is available for manual use on a compatible headset.
+- Existing saved rules and presets carry over on update. The Automation page explains how to add rules for specific apps.
+
 ## v1.1.11 · December 13, 2026
 
 - Select several devices for **Quick sleep while charging** with switches in **Automation → Charging rules**. One switch enables the rule for the entire selection. Overlapping charging sessions share the original Windows timers, which are restored when the last charging session ends.

@@ -404,7 +404,7 @@ fn build_layout(state: &State, width: i32, height: i32) -> Layout {
             page.heading(&tr("Automation"));
             page.tabs(&[(TAB_PRESET_RULES, tr("Headset presets"), !state.charge_rule_tab), (TAB_CHARGE_RULE, tr("Charging rules"), state.charge_rule_tab)]);
             if !state.charge_rule_tab {
-                page.note(tr("Switch headset presets when apps start, take focus, or exit."));
+                page.note(tr("Apply headset presets manually or add rules to switch them for specific apps."));
             }
             viewport.y = page.y + 8;
             viewport.h = (height - viewport.y).max(0);
