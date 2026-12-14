@@ -34,7 +34,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 
 | Устройство / Device | Что проверить / What to verify |
 | --- | --- |
-| ATK N9 Ultra over USB cable `373B:1203` | Видимость при зарядке, когда кабель не возвращает процент. Есть регрессионный тест; нужен повтор с гарнитурой / Visibility while charging when the cable supplies no percentage. A regression test covers it; the headset still needs a live check |
+| ATK N9 Ultra over USB cable `373B:1203` | Автотесты покрывают видимость и правило быстрого сна при USB-питании без процента заряда. Нужна проверка на гарнитуре / Automated tests cover visibility and the quick sleep rule on USB power without a battery percentage. A hardware check is still needed |
 | ATK N9 Pro receiver `373B:11CB`, cable `373B:11CA` | Чтение заряда по обоим каналам / Battery reads on both connections |
 | DualSense over USB with DSX; DualSense Edge; DualShock 4 | Реальный заряд в указанных сценариях, корректное различение физических и виртуальных устройств / Actual charge and separation of physical and virtual controllers |
 | Joy-Con L/R; Switch Pro Controller | Заряд и признак зарядки по Bluetooth / Battery percentage and charging flag over Bluetooth |

@@ -430,10 +430,11 @@ pub fn set_devices(devices: Vec<crate::device::DeviceStatus>) {
         let charge_rule = s.section == SEC_RULES
             && s.charge_rule_tab
             && (changed
-                || s.devices
-                    .iter()
-                    .zip(&devices)
-                    .any(|(old, new)| crate::charge_sleep::Charge::from_reading(old) != crate::charge_sleep::Charge::from_reading(new)));
+                || s.devices.iter().zip(&devices).any(|(old, new)| {
+                    old.charge_reported != new.charge_reported
+                        || old.usb_charge_power != new.usb_charge_power
+                        || crate::charge_sleep::Charge::from_reading(old) != crate::charge_sleep::Charge::from_reading(new)
+                }));
         if s.devices.len() != devices.len() || s.devices.iter().zip(&devices).any(|(old, new)| old.key != new.key) {
             s.interaction.reset_device_inputs();
         }
@@ -765,17 +766,20 @@ fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge
         .iter()
         .filter(|d| !d.key.starts_with("demo:"))
         .map(|d| {
+            let available = d.charge_reported || d.usb_charge_power == Some(true);
             let reason = if !d.connected {
                 Some(tr("disconnected"))
             } else if d.asleep {
                 Some(tr("asleep"))
-            } else if !d.charge_reported {
+            } else if !available {
                 Some(tr("Charging status unavailable"))
+            } else if d.usb_charge_power == Some(true) && crate::charge_sleep::Charge::from_reading(d) == crate::charge_sleep::Charge::ChargingWithoutLevel {
+                Some(tr("charging"))
             } else {
                 None
             };
             let title = reason.map_or_else(|| d.name.clone(), |reason| format!("{} · {reason}", d.name));
-            ChargeRuleDevice { key: d.key.clone(), title, checked: rule.devices.contains(&d.key), available: d.charge_reported }
+            ChargeRuleDevice { key: d.key.clone(), title, checked: rule.devices.contains(&d.key), available }
         })
         .collect();
     let offline: Vec<_> = rule.devices.iter().filter(|key| !rows.iter().any(|row| row.key.as_str() == key.as_str())).collect();

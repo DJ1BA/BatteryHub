@@ -125,6 +125,9 @@ pub struct DeviceStatus {
     pub charge_reported: bool,
     /// The driver deliberately reused its last power report without requesting another one.
     pub charge_cached: bool,
+    /// Dedicated USB power connection independently detected by the driver. `Some(false)`
+    /// records its removal even when a fresh battery report is unavailable.
+    pub usb_charge_power: Option<bool>,
     /// On power and fully charged.
     pub full: bool,
     pub asleep: bool,
@@ -162,6 +165,7 @@ impl Default for DeviceStatus {
             charging: false,
             charge_reported: false,
             charge_cached: false,
+            usb_charge_power: None,
             full: false,
             asleep: false,
             connected: true,

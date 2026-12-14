@@ -4,6 +4,10 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.1.14 · December 14, 2026
+
+- **Quick sleep while charging** can use a detected ATK N9 Ultra or N9 Pro USB power connection when the headset cannot return a battery percentage. A confirmed unplug restores the original Windows timers if no other selected device is charging. A wake check still requires a fresh battery report to keep the rule active.
+
 ## v1.1.13 · December 14, 2026
 
 - Changing the sleep or hibernation timer during an active charging rule updates Windows immediately. The rule still restores the original values when the charging session ends.

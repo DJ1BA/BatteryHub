@@ -98,21 +98,27 @@ pub enum Charge {
 
 impl Charge {
     pub fn from_reading(reading: &DeviceStatus) -> Self {
-        if !reading.charge_reported || !reading.connected || reading.asleep || reading.measurement_held {
-            return Self::Unknown;
+        if reading.connected && !reading.asleep {
+            if reading.charge_reported && !reading.measurement_held && !reading.charge_cached {
+                return if reading.is_full() {
+                    Self::Full
+                } else if reading.charging && reading.percent < 0 {
+                    Self::ChargingWithoutLevel
+                } else if reading.charging {
+                    Self::Charging
+                } else {
+                    Self::OnBattery
+                };
+            }
+            if reading.usb_charge_power == Some(true) && reading.percent < 100 {
+                return Self::ChargingWithoutLevel;
+            }
+            if reading.charge_reported && !reading.measurement_held && reading.charge_cached {
+                return Self::Cached;
+            }
         }
-        if reading.charge_cached {
-            return Self::Cached;
-        }
-        if reading.is_full() {
-            Self::Full
-        } else if reading.charging && reading.percent < 0 {
-            Self::ChargingWithoutLevel
-        } else if reading.charging {
-            Self::Charging
-        } else {
-            Self::OnBattery
-        }
+        // A confirmed removal ends the known USB charging session, even with no receiver reply.
+        if reading.usb_charge_power == Some(false) { Self::OnBattery } else { Self::Unknown }
     }
 }
 
@@ -693,6 +699,35 @@ mod tests {
         let mut session = Session { rule: Rule { enabled: false, ..rule() }, ..Session::default() };
         session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.saves, 0);
+    }
+
+    #[test]
+    fn usb_power_without_a_battery_reply_can_start_and_end_a_charging_session() {
+        let mut power = TestPower::new(25 * 60, 25 * 60);
+        let configured = Rule { sleep: 1, hibernate: None, ..rule() };
+        let mut session = Session { rule: configured, ..Session::default() };
+        let charging = DeviceStatus { charging: true, usb_charge_power: Some(true), ..DeviceStatus::default() };
+        let unplugged = DeviceStatus { connected: false, usb_charge_power: Some(false), ..DeviceStatus::default() };
+        let tray = DeviceStatus { usb_charge_power: None, ..charging.clone() };
+        let held = DeviceStatus { percent: 59, measurement_held: true, ..charging.clone() };
+        assert_eq!(Charge::from_reading(&tray), Charge::Unknown);
+        assert_eq!(Charge::from_reading(&held), Charge::ChargingWithoutLevel);
+
+        session.observe(&mut power, |_| Charge::from_reading(&charging), Poll::Full);
+        assert_eq!(power.first_plan(), (60, 25 * 60));
+        session.observe(&mut power, |_| Charge::from_reading(&unplugged), Poll::Quick);
+        assert_eq!(power.first_plan(), (25 * 60, 25 * 60));
+        session.observe(&mut power, |_| Charge::from_reading(&charging), Poll::Full);
+        assert_eq!(power.first_plan(), (60, 25 * 60));
+
+        session.observe(&mut power, |_| Charge::from_reading(&charging), Poll::AfterResume);
+        assert_eq!(power.first_plan(), (25 * 60, 25 * 60));
+        session.observe(&mut power, |_| Charge::from_reading(&charging), Poll::Full);
+        assert_eq!(power.saves, 2);
+        session.observe(&mut power, |_| Charge::from_reading(&unplugged), Poll::Full);
+        let full = DeviceStatus { charge_reported: true, percent: 100, ..charging };
+        session.observe(&mut power, |_| Charge::from_reading(&full), Poll::Full);
+        assert_eq!(power.saves, 2);
     }
 
     #[test]

@@ -133,7 +133,9 @@ fn charge_rule_lists_independent_switches_and_marks_percent_only_devices_unavail
     state.section = SEC_RULES;
     state.charge_rule_tab = true;
     state.devices[0].charge_reported = true;
-    state.devices[1].charge_reported = true;
+    state.devices[1].charging = true;
+    state.devices[1].percent = -1;
+    state.devices[1].usb_charge_power = Some(true);
     let rule = crate::charge_sleep::Rule {
         enabled: true,
         devices: state.devices[..2].iter().map(|d| d.key.clone()).collect(),
@@ -144,6 +146,7 @@ fn charge_rule_lists_independent_switches_and_marks_percent_only_devices_unavail
     let rows: Vec<_> = layout.page.iter().filter(|row| matches!(row.action, Some(Action::ChargeDevice(_)))).collect();
     assert_eq!(rows.len(), 3);
     assert!(rows[..2].iter().all(|row| row.enabled && matches!(row.kind, Kind::Toggle(true))));
+    assert!(rows[1].title.ends_with(&tr("charging")));
     assert!(!rows[2].enabled && matches!(rows[2].kind, Kind::Toggle(false)));
     assert!(layout.controls().any(|(action, _, _)| action == Action::Command(IDC_CHARGE_RULE_ENABLED)));
 }

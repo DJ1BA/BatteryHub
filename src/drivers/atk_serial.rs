@@ -496,7 +496,21 @@ struct Stable {
     at: std::time::Instant,
 }
 
-static LAST: std::sync::Mutex<[Option<Stable>; 2]> = std::sync::Mutex::new([None, None]);
+#[derive(Clone, Copy)]
+struct LastReading {
+    level: Option<Stable>,
+    usb_connected: bool,
+}
+
+impl LastReading {
+    fn observe_usb(&mut self, wired: Option<bool>) -> Option<bool> {
+        let connected = wired?;
+        let was_connected = std::mem::replace(&mut self.usb_connected, connected);
+        (connected || was_connected).then_some(connected)
+    }
+}
+
+static LAST: std::sync::Mutex<[LastReading; 2]> = std::sync::Mutex::new([LastReading { level: None, usb_connected: false }; 2]);
 
 fn charging_without_level(last: Option<Stable>, source: Source, now: std::time::Instant) -> Stable {
     last.filter(|prev| prev.level >= 0).map_or(Stable { level: -1, charging: true, source, at: now }, |prev| Stable { charging: true, ..prev })
@@ -589,21 +603,21 @@ pub(crate) fn supports_hardware(id: (u16, u16)) -> bool {
     id.0 == VID && FAMILIES.iter().any(|f| f.receiver == id.1 || f.cable == id.1)
 }
 
-fn serial_products() -> std::collections::BTreeMap<u16, Vec<String>> {
+fn serial_products() -> (std::collections::BTreeMap<u16, Vec<String>>, bool) {
     let mut products = std::collections::BTreeMap::<u16, Vec<String>>::new();
-    if let Some(set) = DevSet::present(Some("USB")) {
-        for node in set.nodes() {
-            if let Some(id) = crate::report::parse_ids(&node.instance_id).filter(|&id| supports_hardware(id)) {
-                let ports = products.entry(id.1).or_default();
-                if let Some(port) = node.string(&DEVPKEY_Device_FriendlyName).and_then(|name| port_from_name(&name)) {
-                    if !ports.contains(&port) {
-                        ports.push(port);
-                    }
+    let Some(set) = DevSet::present(Some("USB")) else { return (products, false) };
+    let (nodes, complete) = set.nodes_with_status();
+    for node in nodes {
+        if let Some(id) = crate::report::parse_ids(&node.instance_id).filter(|&id| supports_hardware(id)) {
+            let ports = products.entry(id.1).or_default();
+            if let Some(port) = node.string(&DEVPKEY_Device_FriendlyName).and_then(|name| port_from_name(&name)) {
+                if !ports.contains(&port) {
+                    ports.push(port);
                 }
             }
         }
     }
-    products
+    (products, complete)
 }
 
 pub fn poll(ctx: &mut PollContext) {
@@ -620,19 +634,22 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
     let hid = ctx.products(VID);
     // Charging can leave only the USB serial interface visible. Enumerate once and reuse the
     // COM names for both transports instead of requiring a matching HID collection first.
-    let usb = serial_products();
+    let (usb, complete) = serial_products();
     for (fi, f) in FAMILIES.iter().enumerate() {
         if only.is_some_and(|ids| !ids.contains(&(VID, f.receiver)) && !ids.contains(&(VID, f.cable))) {
             continue;
         }
-        let present = |pid| !ctx.is_claimed(VID, pid) && (hid.contains(&(VID, pid)) || (usb.contains_key(&pid) && !crate::device::is_ignored(VID, pid)));
+        let visible_usb = |pid| usb.contains_key(&pid) && !crate::device::is_ignored(VID, pid);
+        let present = |pid| !ctx.is_claimed(VID, pid) && (hid.contains(&(VID, pid)) || visible_usb(pid));
         let receiver_present = present(f.receiver);
-        let cable_present = present(f.cable);
-        if !receiver_present && !cable_present {
-            continue;
+        // The live USB device tree still identifies the headset when its COM port is silent.
+        // Use that enumeration, not the cached HID list, for a confirmed cable removal.
+        let wired = if !ctx.is_claimed(VID, f.cable) && visible_usb(f.cable) { Some(true) } else { complete.then_some(false) };
+        let cable_present = wired.unwrap_or_else(|| present(f.cable));
+        if receiver_present || cable_present {
+            ctx.claim(VID, f.receiver);
+            ctx.claim(VID, f.cable);
         }
-        ctx.claim(VID, f.receiver);
-        ctx.claim(VID, f.cable);
         let recv = if receiver_present { read_port(usb.get(&f.receiver).map(Vec::as_slice).unwrap_or_default()) } else { PortRead::NoPort };
         let cab = if cable_present { read_port(usb.get(&f.cable).map(Vec::as_slice).unwrap_or_default()) } else { PortRead::NoPort };
         let receiver = match recv {
@@ -644,7 +661,11 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
             _ => None,
         };
         let mut cached = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let last = cached[fi];
+        let last = cached[fi].level;
+        let usb_charge_power = cached[fi].observe_usb(wired);
+        if !receiver_present && !cable_present && usb_charge_power.is_none() {
+            continue;
+        }
         let mut picked = choose_reading(receiver_present, cable_present, receiver, cable, last);
         // While ATK HUB holds the Ultra receiver's port, its visible tray icon is an alternate
         // source for the percentage (nothing is sent to ATK HUB, its port is not forced open).
@@ -657,7 +678,9 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
         {
             picked = Some(tray_choice(percent, last));
         }
-        cached[fi] = picked;
+        if receiver_present || cable_present {
+            cached[fi].level = picked;
+        }
         drop(cached);
         let base = DeviceStatus {
             key: format!("atk-serial:{}", hex4(f.receiver)),
@@ -678,6 +701,7 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
                     hw: Some(hw),
                     percent: st.level,
                     charging: st.charging,
+                    usb_charge_power,
                     charge_reported: match st.source {
                         Source::Receiver => receiver.is_some(),
                         Source::Cable => cable.is_some(),
@@ -691,9 +715,9 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
                 VID,
                 f.receiver,
             );
-        } else if receiver_present && matches!(recv, PortRead::Off) && !cable_present {
-            // Headset off / not linked: remember the receiver for the quick reads.
-            ctx.add(DeviceStatus { connected: false, hw: Some((VID, f.receiver)), ..base }, VID, f.receiver);
+        } else if usb_charge_power == Some(false) || receiver_present && matches!(recv, PortRead::Off) && !cable_present {
+            // Report the confirmed unplug even if the receiver is asleep or absent.
+            ctx.add(DeviceStatus { connected: false, usb_charge_power, hw: receiver_present.then_some((VID, f.receiver)), ..base }, VID, f.receiver);
         }
     }
 }
@@ -765,6 +789,17 @@ mod tests {
         assert_eq!(held.at, previous.at);
         assert_eq!(snapshot(choose_reading(false, true, None, None, None)), Some((-1, true, Source::Cable)));
         assert!(choose_reading(false, false, None, None, Some(previous)).is_none());
+    }
+
+    #[test]
+    fn usb_power_uses_the_device_tree_even_when_the_battery_port_is_silent() {
+        let mut last = LastReading { level: None, usb_connected: false };
+        assert_eq!(last.observe_usb(Some(false)), None);
+        assert_eq!(last.observe_usb(Some(true)), Some(true));
+        assert_eq!(last.observe_usb(None), None);
+        assert_eq!(last.observe_usb(Some(false)), Some(false));
+        assert_eq!(last.observe_usb(Some(false)), None);
+        assert_eq!(last.observe_usb(Some(true)), Some(true));
     }
 
     #[test]
