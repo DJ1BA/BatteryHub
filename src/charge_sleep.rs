@@ -211,6 +211,7 @@ impl Session {
 
     fn configure(&mut self, power: &mut impl Power, rule: Rule) -> bool {
         let refresh = rule.enabled && (!self.rule.enabled || !rule.devices.is_subset(&self.rule.devices));
+        let timers_changed = self.rule.sleep != rule.sleep || self.rule.hibernate != rule.hibernate;
         self.active.retain(|key, _| {
             if rule.enabled && rule.devices.contains(key) {
                 true
@@ -219,10 +220,15 @@ impl Session {
                 false
             }
         });
+        self.rule = rule;
         if self.active.is_empty() {
             self.restore(power);
+        } else if timers_changed
+            && !self.restore_pending
+            && let Some(original) = &self.original
+        {
+            self.apply(power, original.device.clone());
         }
-        self.rule = rule;
         refresh
     }
 
@@ -309,14 +315,23 @@ impl Session {
     fn apply(&mut self, power: &mut impl Power, device: String) {
         let result: Result<()> = (|| {
             let scheme = power.active_scheme()?;
-            let sleep = power.read(scheme, SLEEP)?;
-            let hibernate = if power.hibernate_enabled() { self.rule.hibernate.map(|_| power.read(scheme, HIBERNATE)).transpose()? } else { None };
-            let snapshot = Snapshot { scheme, sleep, hibernate, device };
-            power.journal(&snapshot)?;
-            self.original = Some(snapshot);
+            let mut snapshot = match &self.original {
+                Some(original) if original.scheme == scheme => original.clone(),
+                Some(_) => return Err("The active power plan changed while applying the charging rule".into()),
+                None => Snapshot { scheme, sleep: power.read(scheme, SLEEP)?, hibernate: None, device },
+            };
+            let hibernate_override = self.rule.hibernate.filter(|_| power.hibernate_enabled()).map(|minutes| minutes * 60);
+            if hibernate_override.is_some() && snapshot.hibernate.is_none() {
+                snapshot.hibernate = Some(power.read(scheme, HIBERNATE)?);
+            }
+            let hibernate = if self.rule.hibernate.is_none() { snapshot.hibernate } else { hibernate_override };
+            if self.original.as_ref() != Some(&snapshot) {
+                power.journal(&snapshot)?;
+                self.original = Some(snapshot);
+            }
             power.write(scheme, SLEEP, self.rule.sleep * 60)?;
-            if let Some(minutes) = self.rule.hibernate.filter(|_| hibernate.is_some() && power.hibernate_enabled()) {
-                power.write(scheme, HIBERNATE, minutes * 60)?;
+            if let Some(seconds) = hibernate {
+                power.write(scheme, HIBERNATE, seconds)?;
             }
             if power.reload_if_active(scheme)? { Ok(()) } else { Err("The active power plan changed while applying the charging rule".into()) }
         })();
@@ -717,6 +732,52 @@ mod tests {
     }
 
     #[test]
+    fn editing_active_timers_keeps_the_original_windows_values() {
+        let mut power = TestPower::new(2700, 0);
+        let mut rule = two_devices();
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        rule.sleep = 10;
+        rule.hibernate = Some(30);
+        session.configure(&mut power, rule.clone());
+        assert_eq!(power.first_plan(), (600, 1800));
+        assert_eq!(power.saves, 1);
+
+        rule.hibernate = None;
+        session.configure(&mut power, rule);
+        assert_eq!(power.first_plan(), (600, 0));
+        session.observe(&mut power, |key| if key == "mouse" { Charge::Charging } else { Charge::OnBattery }, Poll::Full);
+        assert_eq!(power.first_plan(), (600, 0));
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Quick);
+        assert_eq!(power.first_plan(), (2700, 0));
+        assert_eq!(power.saves, 1);
+    }
+
+    #[test]
+    fn adding_hibernation_to_an_active_rule_updates_crash_recovery_before_writing() {
+        let mut power = TestPower::new(1800, 2700);
+        let mut rule = Rule { hibernate: None, ..rule() };
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        rule.hibernate = Some(0);
+        power.hibernate_enabled = false;
+        session.configure(&mut power, rule.clone());
+        assert_eq!(power.first_plan(), (300, 2700));
+        assert_eq!(power.saves, 1);
+
+        rule.hibernate = Some(15);
+        power.hibernate_enabled = true;
+        session.configure(&mut power, rule.clone());
+        assert_eq!(power.first_plan(), (300, 900));
+        assert_eq!(power.original.as_ref().map(|original| (original.sleep, original.hibernate)), Some((1800, Some(2700))));
+        assert_eq!(power.saves, 2);
+
+        let mut restarted = Session::default();
+        restarted.initialize(&mut power, rule);
+        assert_eq!(power.first_plan(), (1800, 2700));
+    }
+
+    #[test]
     fn resume_restores_full_or_unverified_and_does_not_rearm_until_new_charge() {
         for reading in [Charge::Full, Charge::Unknown, Charge::ChargingWithoutLevel] {
             let mut power = TestPower::new(2700, 0);
@@ -804,5 +865,48 @@ mod tests {
         session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
         assert_eq!(power.first_plan(), (0, 2700));
         assert!(power.original.is_none());
+    }
+
+    #[test]
+    #[ignore = "creates a temporary Windows power plan without activating it"]
+    fn windows_power_changes_only_ac_timers_in_an_inactive_plan() {
+        struct TemporaryPlan(GUID);
+        impl Drop for TemporaryPlan {
+            fn drop(&mut self) {
+                let _ = unsafe { PowerDeleteScheme(None, &self.0) };
+            }
+        }
+
+        let mut power = WindowsPower;
+        let active = power.active_scheme().unwrap();
+        let mut duplicate = std::ptr::null_mut();
+        checked(unsafe { PowerDuplicateScheme(None, &active, &mut duplicate) }, "PowerDuplicateScheme").unwrap();
+        let plan = unsafe {
+            let plan = TemporaryPlan(*duplicate.as_ref().unwrap());
+            let _ = LocalFree(Some(HLOCAL(duplicate.cast())));
+            plan
+        };
+        let read_dc = |timer: GUID| {
+            let mut seconds = 0;
+            let result = unsafe { PowerReadDCValueIndex(None, Some(&plan.0), Some(&SLEEP_GROUP), Some(&timer), &mut seconds) };
+            checked(WIN32_ERROR(result), "PowerReadDCValueIndex").unwrap();
+            seconds
+        };
+        let active_before = (power.read(active, SLEEP).unwrap(), power.read(active, HIBERNATE).unwrap());
+        let original = (power.read(plan.0, SLEEP).unwrap(), power.read(plan.0, HIBERNATE).unwrap());
+        let dc = (read_dc(SLEEP), read_dc(HIBERNATE));
+
+        power.write(plan.0, SLEEP, original.0.saturating_add(60)).unwrap();
+        power.write(plan.0, HIBERNATE, original.1.saturating_add(120)).unwrap();
+        assert_eq!(power.read(plan.0, SLEEP).unwrap(), original.0.saturating_add(60));
+        assert_eq!(power.read(plan.0, HIBERNATE).unwrap(), original.1.saturating_add(120));
+        assert!(!power.reload_if_active(plan.0).unwrap());
+        power.write(plan.0, SLEEP, original.0).unwrap();
+        power.write(plan.0, HIBERNATE, original.1).unwrap();
+
+        assert_eq!((power.read(plan.0, SLEEP).unwrap(), power.read(plan.0, HIBERNATE).unwrap()), original);
+        assert_eq!((read_dc(SLEEP), read_dc(HIBERNATE)), dc);
+        assert_eq!(power.active_scheme().unwrap(), active);
+        assert_eq!((power.read(active, SLEEP).unwrap(), power.read(active, HIBERNATE).unwrap()), active_before);
     }
 }

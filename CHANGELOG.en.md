@@ -4,6 +4,11 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.1.13 · December 14, 2026
+
+- Changing the sleep or hibernation timer during an active charging rule updates Windows immediately. The rule still restores the original values when the charging session ends.
+- Headset rules now react when a running app takes focus after a manual preset change. **To the previous profile** restores the headset preset that was active before the rule, and the low-battery warning follows the rule's switch.
+
 ## v1.1.12 · December 13, 2026
 
 - Fresh installs start with game automation disabled and an empty rule list. **Main** is a flat EQ preset, and **FPS Games** is available for manual use on a compatible headset.

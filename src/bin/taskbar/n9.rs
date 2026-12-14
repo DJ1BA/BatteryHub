@@ -367,8 +367,8 @@ struct State {
     busy: bool,
     /// Manual pause of the automation (persisted): no game-based switching, manual choice still works.
     paused: bool,
-    /// The rule that matched at the last scan (name + restore behaviour), to notice transitions.
-    last_rule: Option<(String, Restore)>,
+    /// The rule that matched at the last scan (list index and restore behaviour).
+    last_rule: Option<(usize, Restore)>,
     /// Restore behaviour of the last rule that stopped matching.
     last_restore: Option<Restore>,
     /// The profile targeted before the current rule episode fired (for Restore::Previous).
@@ -449,7 +449,10 @@ impl State {
 
     /// The rule that wins when several match: highest numeric priority, then a focused window,
     /// then rule order. Manual choice overrides it until the game state changes.
-    fn active_rule(&self) -> Option<&GameRule> {
+    fn active_rule_index(&self) -> Option<usize> {
+        if !self.preferences.auto || self.paused {
+            return None;
+        }
         let matches = |r: &GameRule| match r.trigger {
             Trigger::Running => self.running.iter().any(|e| r.matches_exe(e)),
             Trigger::Focus => self.focus.as_deref().is_some_and(|f| r.matches_exe(f)),
@@ -462,11 +465,15 @@ impl State {
             .max_by(|(ia, a), (ib, b)| {
                 a.priority.cmp(&b.priority).then_with(|| (a.trigger == Trigger::Focus).cmp(&(b.trigger == Trigger::Focus))).then_with(|| ia.cmp(ib))
             })
-            .map(|(_, r)| r)
+            .map(|(index, _)| index)
     }
 
-    /// Updates the running set; returns whether a game launch happened (none -> some).
-    fn update_games(&mut self, now: &[String]) -> bool {
+    fn active_rule(&self) -> Option<&GameRule> {
+        self.active_rule_index().map(|index| &self.preferences.rules[index])
+    }
+
+    /// Updates the running set and the winning rule, including foreground-only changes.
+    fn update_games(&mut self, now: &[String]) {
         let before_any = !self.running.is_empty();
         // Keep the detection order of the games that keep running; append newly seen ones last.
         let mut order: Vec<String> = self.running.iter().filter(|exe| now.iter().any(|n| n.eq_ignore_ascii_case(exe))).cloned().collect();
@@ -475,24 +482,21 @@ impl State {
                 order.push(exe.clone());
             }
         }
-        let changed = self.running != order;
+        let running_changed = self.running != order;
         let launched = !before_any && !order.is_empty();
-        if changed {
+        self.running = order;
+        self.scanned = true;
+        let rule_changed = self.note_rule();
+        if running_changed || rule_changed {
             // A game-state transition ends a manual override (the old rule), and re-queues the
             // assignment that is relevant now - never a stale one from before the transition.
             self.manual = None;
             self.retry_at = None;
-        }
-        self.running = order;
-        self.scanned = true;
-        if launched {
-            self.game_launched = true;
-        }
-        self.note_rule();
-        if changed && !self.paused {
             self.pending = self.desired();
         }
-        launched
+        if launched && self.active_rule().is_some_and(|rule| rule.warn) {
+            self.game_launched = true;
+        }
     }
 
     fn desired(&self) -> Option<PresetId> {
@@ -520,19 +524,19 @@ impl State {
 
     /// Notices rule transitions: remembers the pre-rule profile when a rule starts matching and
     /// the ended rule's restore behaviour when it stops. Called after each scan.
-    fn note_rule(&mut self) {
-        let now = self.active_rule().map(|r| (r.name.clone(), r.restore));
-        match (&self.last_rule, &now) {
+    fn note_rule(&mut self) -> bool {
+        let now = self.active_rule_index().map(|index| (index, self.preferences.rules[index].restore));
+        match (self.last_rule, now) {
             (None, Some(_)) => {
-                self.before_rule = Some(self.manual.unwrap_or_else(|| self.fallback_target()));
+                self.before_rule = Some(self.active_profile().or(self.manual).unwrap_or_else(|| self.fallback_target()));
                 self.last_restore = None;
             }
             (Some((_, restore)), None) => {
-                self.last_restore = Some(*restore);
+                self.last_restore = Some(restore);
             }
             _ => {}
         }
-        self.last_rule = now;
+        std::mem::replace(&mut self.last_rule, now) != now
     }
 
     /// Pausing keeps the current curve and allows a manual choice; resuming ends that temporary
@@ -614,7 +618,7 @@ fn set_timer(main: HWND) {
     unsafe {
         if STATE.with(|s| {
             let s = s.borrow();
-            s.preferences.auto && !s.preferences.rules.is_empty()
+            s.preferences.auto && !s.paused && !s.preferences.rules.is_empty()
         }) {
             SetTimer(Some(main), TIMER, PROCESS_CHECK_MS, None);
         } else {
@@ -719,7 +723,7 @@ pub fn set_paused(main: HWND, paused: bool) {
     STATE.with(|s| s.borrow_mut().set_paused(paused));
     batteryhub::util::reg_set_dword(SETTINGS_KEY, PAUSED_VALUE, u32::from(paused));
     set_timer(main);
-    tick(main, true, false);
+    tick(main, super::has_n9(), !paused);
     editor::refresh_status();
 }
 
@@ -796,6 +800,7 @@ fn save(main: HWND, preferences: Preferences) -> bool {
         s.preferences = preferences;
         if rules_changed {
             s.running.clear();
+            s.focus = None;
             s.scanned = false;
             s.manual = None;
             s.retry_at = None;
@@ -922,6 +927,56 @@ mod tests {
         state.set_paused(false);
         assert_eq!(state.desired(), Some(FPS));
         assert_eq!(state.pending, Some(FPS));
+    }
+
+    #[test]
+    fn focusing_an_already_running_app_replaces_the_manual_override() {
+        let mut preferences = game_preferences();
+        preferences.rules[0].trigger = Trigger::Focus;
+        let mut state = State { preferences, ..State::default() };
+        state.update_games(&siege());
+        state.select_manually(MAIN);
+        assert!(matches!(state.work(false), Some(Work::Apply(MAIN, _))));
+
+        state.focus = Some("RainbowSix.exe".into());
+        state.update_games(&siege());
+        assert!(matches!(state.work(false), Some(Work::Apply(FPS, _))));
+    }
+
+    #[test]
+    fn previous_profile_restores_the_actual_headset_curve_after_game_exit() {
+        let mut preferences = game_preferences();
+        preferences.rules[0].restore = Restore::Previous;
+        preferences.profiles.push(Preset { id: 8, name: "Custom".into(), bands: [3; 10] });
+        let mut state = State { preferences, active: Some([3; 10]), ..State::default() };
+        state.update_games(&siege());
+        assert!(matches!(state.work(false), Some(Work::Apply(FPS, _))));
+
+        state.active = state.preferences.profile(FPS).map(|preset| preset.bands);
+        state.update_games(&[]);
+        assert!(matches!(state.work(false), Some(Work::Apply(8, bands)) if bands == [3; 10]));
+    }
+
+    #[test]
+    fn rule_with_low_battery_warnings_disabled_does_not_queue_one() {
+        let mut preferences = game_preferences();
+        preferences.rules[0].warn = false;
+        let mut state = State { preferences, ..State::default() };
+        state.update_games(&siege());
+        assert_eq!(state.desired(), Some(FPS));
+        assert!(!state.game_launched);
+    }
+
+    #[test]
+    fn automation_detects_a_real_running_windows_executable() {
+        let executable = std::env::current_exe().unwrap();
+        let executable = executable.file_name().unwrap().to_str().unwrap();
+        let mut preferences = game_preferences();
+        preferences.rules[0] = GameRule::new(executable, FPS);
+        let mut state = State { preferences, ..State::default() };
+
+        assert!(matches!(state.work(true), Some(Work::Apply(FPS, _))));
+        assert_eq!(state.active_rule().unwrap().exe, executable);
     }
 
     #[test]
