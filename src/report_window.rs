@@ -196,7 +196,8 @@ fn show_report(preferred: Option<(String, Option<(u16, u16)>)>) {
                 None,
                 Some(instance.into()),
                 None,
-            ).ok()?;
+            )
+            .ok()?;
             STATE.with(|slot| slot.borrow_mut().preferred = preferred);
             Some(result)
         },
@@ -1352,7 +1353,7 @@ fn unique_candidate(list: &[Candidate], matches: impl Fn(&Candidate) -> bool) ->
     candidates.next().is_none().then_some(index)
 }
 
-fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+pub(crate) fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {

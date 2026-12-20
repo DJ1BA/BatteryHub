@@ -7,9 +7,12 @@ use crate::util::Deadline;
 const VID: u16 = 0x3537;
 const CABLE: u16 = 0x10C5;
 const RECEIVER: u16 = 0x10C6;
+/// The standard edition's receiver (upstream 6fb2572): the same report 12 / query 0F F2, untested.
+const STANDARD: u16 = 0x10B8;
+pub(crate) const STANDARD_HW: (u16, u16) = (VID, STANDARD);
 
 pub fn supports(vid: u16, pid: u16) -> bool {
-    vid == VID && matches!(pid, CABLE | RECEIVER)
+    vid == VID && matches!(pid, CABLE | RECEIVER | STANDARD)
 }
 
 fn battery(report: &[u8]) -> Option<(i32, bool)> {
@@ -39,8 +42,39 @@ fn query(c: &HidColl) -> Option<(i32, bool)> {
     None
 }
 
+fn status(pid: u16, via: &str) -> DeviceStatus {
+    DeviceStatus {
+        key: format!("gamesir:{pid:04X}"),
+        name: "GameSir G7 Pro 8K".into(),
+        hardware_model: Some("GameSir G7 Pro 8K"),
+        kind: DeviceKind::Gamepad,
+        via: via.into(),
+        hw: Some((VID, pid)),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn standard_status() -> DeviceStatus {
+    status(STANDARD, "2.4 GHz receiver")
+}
+
+fn record_vendor_read(ctx: &mut PollContext, pid: u16, via: &str, reading: Option<(i32, bool)>) {
+    let mut device = status(pid, via);
+    if let Some((percent, charging)) = reading {
+        device.percent = percent;
+        device.charging = charging;
+        device.charge_reported = true;
+    } else if pid == STANDARD {
+        // This revision can still be connected through Windows when its vendor report times out.
+        return;
+    } else {
+        device.connected = false;
+    }
+    ctx.add(device, VID, pid);
+}
+
 pub fn poll(ctx: &mut PollContext) {
-    for (pid, via) in [(CABLE, "USB cable"), (RECEIVER, "2.4 GHz receiver")] {
+    for (pid, via) in [(CABLE, "USB cable"), (RECEIVER, "2.4 GHz receiver"), (STANDARD, "2.4 GHz receiver")] {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
@@ -48,22 +82,7 @@ pub fn poll(ctx: &mut PollContext) {
         if colls.is_empty() {
             continue;
         }
-        let mut status = DeviceStatus {
-            key: format!("gamesir:{pid:04X}"),
-            name: "GameSir G7 Pro 8K".into(),
-            kind: DeviceKind::Gamepad,
-            via: via.into(),
-            hw: Some((VID, pid)),
-            ..Default::default()
-        };
-        if let Some((percent, charging)) = colls.iter().find_map(query) {
-            status.percent = percent;
-            status.charging = charging;
-            status.charge_reported = true;
-        } else {
-            status.connected = false;
-        }
-        ctx.add(status, VID, pid);
+        record_vendor_read(ctx, pid, via, colls.iter().find_map(query));
     }
 }
 
@@ -85,6 +104,35 @@ mod tests {
             report[36] = percent;
             assert_eq!(battery(&report), Some((i32::from(percent), true)));
         }
+    }
+
+    #[test]
+    fn standard_edition_receiver_is_supported() {
+        // Upstream 6fb2572: 3537:10B8 speaks the same report 12 / query 0F F2 as 10C5 / 10C6.
+        assert!(supports(VID, CABLE));
+        assert!(supports(VID, RECEIVER));
+        assert!(supports(VID, STANDARD));
+        assert!(!supports(VID, 0x105E)); // the G7 Pro (non-8K) is read by other drivers
+        assert!(!supports(0x3538, STANDARD));
+    }
+
+    #[test]
+    fn silent_standard_receiver_leaves_the_windows_fallback_available() {
+        let mut ctx = PollContext::default();
+        record_vendor_read(&mut ctx, STANDARD, "2.4 GHz receiver", None);
+        assert!(!ctx.is_claimed(VID, STANDARD));
+        assert!(ctx.out.is_empty());
+        let fallback = standard_status();
+        assert_eq!(fallback.percent, -1);
+        assert!(!fallback.charge_reported);
+        record_vendor_read(&mut ctx, STANDARD, "2.4 GHz receiver", Some((76, true)));
+        assert!(ctx.is_claimed(VID, STANDARD));
+        assert_eq!(ctx.out[0].key, fallback.key);
+        assert_eq!(ctx.out[0].percent, 76);
+        assert!(ctx.out[0].charge_reported);
+        record_vendor_read(&mut ctx, RECEIVER, "2.4 GHz receiver", None);
+        assert!(ctx.is_claimed(VID, RECEIVER));
+        assert!(!ctx.out[1].connected);
     }
 
     #[test]

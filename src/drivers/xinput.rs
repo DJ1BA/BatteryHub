@@ -20,8 +20,13 @@ fn wgi_vendor(vid: u16) -> bool {
     vid == 0x045E || vid == 0x3537
 }
 
+fn standard_capacity(remaining: i32, full: i32) -> Option<i32> {
+    (full > 0 && (0..=full).contains(&remaining))
+        .then(|| (i64::from(remaining) * 100 / i64::from(full)) as i32)
+}
+
 /// Returns (added, third_party).
-fn poll_wgi(ctx: &mut PollContext) -> (usize, usize) {
+fn poll_wgi(ctx: &mut PollContext, standard_only: bool) -> (usize, usize) {
     static WARMED: OnceLock<()> = OnceLock::new();
     if WARMED.set(()).is_ok() {
         // The controller list fills in asynchronously after first use.
@@ -34,14 +39,25 @@ fn poll_wgi(ctx: &mut PollContext) -> (usize, usize) {
         let Ok(raw) = list.GetAt(i) else { continue };
         let vid = raw.HardwareVendorId().unwrap_or(0);
         let pid = raw.HardwareProductId().unwrap_or(0);
-        if ctx.is_claimed(vid, pid) || !wgi_vendor(vid) {
+        let standard = (vid, pid) == super::gamesir::STANDARD_HW;
+        if ctx.is_claimed(vid, pid) || !wgi_vendor(vid) || (standard_only && !standard) {
             continue;
         }
         let Ok(report) = raw.TryGetBatteryReport() else { continue };
-        let rem = report.RemainingCapacityInMilliwattHours().and_then(|r| r.Value()).unwrap_or(0);
+        let rem = report.RemainingCapacityInMilliwattHours().and_then(|r| r.Value()).ok();
         let full = report.FullChargeCapacityInMilliwattHours().and_then(|r| r.Value()).unwrap_or(0);
         let st = report.Status().unwrap_or(BatteryStatus::NotPresent);
         if full <= 0 || st == BatteryStatus::NotPresent {
+            continue;
+        }
+        if standard {
+            if let Some(percent) = rem.and_then(|remaining| standard_capacity(remaining, full)) {
+                let mut device = super::gamesir::standard_status();
+                device.percent = percent;
+                device.source = "Windows.Gaming.Input".into();
+                // This revision's fallback charging flags still need hardware confirmation.
+                ctx.add(device, vid, pid);
+            }
             continue;
         }
         let mut name = raw.DisplayName().map(|h| h.to_string()).unwrap_or_default();
@@ -56,7 +72,7 @@ fn poll_wgi(ctx: &mut PollContext) -> (usize, usize) {
             name,
             kind: DeviceKind::Gamepad,
             via: "Xbox Wireless / Bluetooth".into(),
-            percent: clamp100(rem * 100 / full),
+            percent: clamp100(rem.unwrap_or(0) * 100 / full),
             charging: st == BatteryStatus::Charging,
             charge_reported: matches!(st, BatteryStatus::Charging | BatteryStatus::Discharging),
             ..Default::default()
@@ -112,21 +128,33 @@ pub fn poll(ctx: &mut PollContext) {
         let mut st = XINPUT_STATE::default();
         unsafe { XInputGetState(u, &mut st) == 0 }
     });
-    let hid_pad = ctx.colls.iter().any(|c| wgi_vendor(c.vid) && c.page() == 0x01 && (c.usage() == 0x04 || c.usage() == 0x05));
-    let (precise, third) = if bt_xbox || !(xinput_pad || hid_pad) { (0, 0) } else { poll_wgi(ctx) };
+    let standard_receiver = ctx.colls.iter().any(|c| (c.vid, c.pid) == super::gamesir::STANDARD_HW);
+    let hid_pad = ctx.colls.iter().any(|c| wgi_vendor(c.vid) && c.page() == 0x01 && matches!(c.usage(), 0x04 | 0x05));
+    let (precise, third) = if standard_receiver || (!bt_xbox && (xinput_pad || hid_pad)) {
+        poll_wgi(ctx, bt_xbox)
+    } else {
+        (0, 0)
+    };
     // GameSir pads answer the headset query with their own battery; skip if all precise pads are third-party.
     let skip_headset = precise > 0 && third == precise;
-    let gamesir_hid = ctx.out.iter().any(|s| s.hw.is_some_and(|(vid, pid)| super::gamesir::supports(vid, pid)));
-
     for user in 0..4u32 {
         let mut state = XINPUT_STATE::default();
         if unsafe { XInputGetState(user, &mut state) } != 0 {
             continue; // only slots with a controller connected
         }
-        let pad = query(user, BATTERY_DEVTYPE_GAMEPAD);
-        if gamesir_hid && slot_product(user).is_some_and(|(vid, pid)| super::gamesir::supports(vid, pid) && ctx.is_claimed(vid, pid)) {
-            continue;
+        if let Some((vid, pid)) = slot_product(user)
+            && super::gamesir::supports(vid, pid)
+        {
+            if ctx.is_claimed(vid, pid) {
+                continue;
+            }
+            if (vid, pid) == super::gamesir::STANDARD_HW {
+                // XInput confirms presence, but its coarse level can be misleading on the G7.
+                ctx.add(super::gamesir::standard_status(), vid, pid);
+                continue;
+            }
         }
+        let pad = query(user, BATTERY_DEVTYPE_GAMEPAD);
         for ty in [BATTERY_DEVTYPE_GAMEPAD, BATTERY_DEVTYPE_HEADSET] {
             let is_pad = ty == BATTERY_DEVTYPE_GAMEPAD;
             if is_pad && (bt_xbox || precise > 0) {
@@ -167,5 +195,20 @@ pub fn poll(ctx: &mut PollContext) {
                 ..Default::default()
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_gamesir_fallback_requires_real_capacity_values() {
+        assert_eq!(standard_capacity(400, 1000), Some(40));
+        assert_eq!(standard_capacity(0, 1000), Some(0));
+        assert_eq!(standard_capacity(i32::MAX, i32::MAX), Some(100));
+        assert_eq!(standard_capacity(1, 0), None);
+        assert_eq!(standard_capacity(-1, 1000), None);
+        assert_eq!(standard_capacity(1000, 400), None);
     }
 }

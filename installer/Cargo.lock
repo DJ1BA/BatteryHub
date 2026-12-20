@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "batteryhub"
-version = "1.1.14"
+version = "1.2.0"
 dependencies = [
  "embed-resource",
  "windows",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "batteryhub-setup"
-version = "1.1.14"
+version = "1.2.0"
 dependencies = [
  "batteryhub",
  "embed-resource",

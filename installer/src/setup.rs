@@ -700,6 +700,8 @@ mod tests {
         assert_eq!(plan_for(true, Some("0.3.1"), "0.3.0"), Plan::Downgrade("0.3.1".into()));
         assert_eq!(plan_for(true, Some("0.3.0"), "0.2.0"), Plan::Downgrade("0.3.0".into()));
         assert_eq!(plan_for(true, Some("0.2.0"), "0.10.0"), Plan::Update("0.2.0".into()));
+        assert_eq!(plan_for(true, Some("1.1.14"), "1.2.0"), Plan::Update("1.1.14".into()));
+        assert_eq!(plan_for(true, Some("1.2.0"), "1.1.14"), Plan::Downgrade("1.2.0".into()));
     }
 
     /// End-to-end 0.3.2 -> 0.3.3 on a test profile: presets, the migrated Siege rule, thresholds and
@@ -828,6 +830,59 @@ mod tests {
         drop(k);
         assert!(inst::open(HKCU, &format!(r"{}\Thresholds", ed.settings_key), false).and_then(|k| k.get("dev")).is_some(), "thresholds kept");
         assert!(data.join("History.bin").exists(), "history file kept");
+        let run = inst::open(HKCU, inst::RUN_KEY, false).unwrap().get(ed.run_value.unwrap()).unwrap();
+        assert!(owned_run_command(&run, &st.exe), "autostart path: {run}");
+        uninstall(&ed, &log, &read_state(&ed), true, &none).unwrap();
+        cleanup(&ed);
+    }
+
+    /// End-to-end 1.1.14 -> 1.2.0 on a test profile: presets, the v4 rule, the quick-sleep rule,
+    /// thresholds, widget and DSX settings, history and autostart survive. The real installation
+    /// is never touched.
+    #[test]
+    fn upgrade_1_1_14_to_1_2_0_keeps_settings() {
+        let ed = Edition {
+            name: "BatteryHub Upgrade Test 120",
+            short: "UpgradeTest120",
+            exe: "bh-upgrade-test120.exe",
+            settings_key: r"Software\BatteryHub\UpgradeTest120",
+            window_class: "BatteryHub.UpgradeTest120.Main",
+            run_value: Some("BatteryHub Upgrade Test 120"),
+            description: "test",
+        };
+        let log = Log::new("test", None);
+        let none = |_: f32, _: &str| {};
+        let c = Choices { desktop: false, start_menu: false, autostart: true, launch: false, notify: false, language: None };
+        cleanup(&ed);
+        install(&ed, &b"MZ 1.1.14 build".repeat(500), &log, &read_state(&ed), &c, &none).unwrap();
+        let presets = "4\n1\t1\t2\t2\n1\tFPS Games\t-5,-4,-3,-2,-1,0,1,2,1,0\n2\tMain\t2,2,1,0,-1,0,1,1,0,0\nrule4\tRainbow Six Siege\tRainbowSix.exe\t0\t1\t0\t-\t80\t0\t1\t-\t-\tRainbowSix.exe";
+        let history = b"BHH2 test history";
+        let k = inst::create(HKCU, ed.settings_key).unwrap();
+        k.set_string("Version", "1.1.14");
+        k.set_string("N9EqualizerV2", presets);
+        k.set_string("ChargeSleepRule", "v2|1|5|20|10:rapoo:1417");
+        k.set_dword("UseDsxStatus", 1);
+        k.set_dword("KeepMenuOpen", 1);
+        k.set_dword("WidgetStyle", 1);
+        drop(k);
+        inst::create(HKCU, &format!(r"{}\Thresholds", ed.settings_key)).unwrap().set_dword("dev", 20);
+        let data = batteryhub::util::data_dir(ed.short);
+        batteryhub::history::write_atomic(&data.join("History.bin"), history).unwrap();
+        let st = read_state(&ed);
+        assert_eq!(plan(&st), Plan::Update("1.1.14".into()));
+        install(&ed, &b"MZ 1.2.0 build".repeat(500), &log, &st, &c, &none).unwrap();
+        let st = read_state(&ed);
+        assert_eq!(st.version.as_deref(), Some(inst::VERSION));
+        assert!(st.autostart, "autostart kept");
+        let k = inst::open(HKCU, ed.settings_key, false).unwrap();
+        assert_eq!(k.get("N9EqualizerV2").as_deref(), Some(presets), "presets and v4 rule kept");
+        assert_eq!(k.get("ChargeSleepRule").as_deref(), Some("v2|1|5|20|10:rapoo:1417"), "quick-sleep rule kept");
+        assert_eq!(k.get("UseDsxStatus").as_deref(), Some("0x00000001"), "the DSX setting kept (on stays on)");
+        assert_eq!(k.get("KeepMenuOpen").as_deref(), Some("0x00000001"), "menu setting kept");
+        assert_eq!(k.get("WidgetStyle").as_deref(), Some("0x00000001"), "widget style kept");
+        drop(k);
+        assert!(inst::open(HKCU, &format!(r"{}\Thresholds", ed.settings_key), false).and_then(|k| k.get("dev")).is_some(), "thresholds kept");
+        assert_eq!(std::fs::read(data.join("History.bin")).unwrap(), history, "history file kept");
         let run = inst::open(HKCU, inst::RUN_KEY, false).unwrap().get(ed.run_value.unwrap()).unwrap();
         assert!(owned_run_command(&run, &st.exe), "autostart path: {run}");
         uninstall(&ed, &log, &read_state(&ed), true, &none).unwrap();

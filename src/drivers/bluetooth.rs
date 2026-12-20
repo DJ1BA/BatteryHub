@@ -64,9 +64,24 @@ fn is_portable_speaker(name: &str) -> bool {
     n.contains("jbl go 3") || n.contains("jbl go3") || n.contains("speaker") || n.contains("głośnik")
 }
 
-/// Vendor drivers (AirPods, ...) also say "Bluetooth"; dedupe them by name, our own entries by key.
+const LOGITECH_VID: u16 = 0x046D;
+
+/// Keep the legacy name match for drivers without container IDs, except Logitech: its
+/// receiver and a separate Bluetooth unit can have the same model name.
 fn is_duplicate(candidate: &DeviceStatus, existing: &[DeviceStatus]) -> bool {
-    existing.iter().any(|o| o.key == candidate.key || (!o.key.starts_with("bt:") && o.name == candidate.name))
+    existing.iter().any(|o| {
+        o.connected
+            && (o.key == candidate.key
+                || (!candidate.bt_container.is_empty() && o.bt_container == candidate.bt_container)
+                || (o.vid != LOGITECH_VID && !o.key.starts_with("bt:") && o.bt_container.is_empty() && o.name == candidate.name))
+    })
+}
+
+fn container_reported(ctx: &PollContext, vid: u16, pid: u16, container: &str) -> bool {
+    if vid == LOGITECH_VID {
+        return ctx.out.iter().any(|status| status.connected && status.bt_container == container);
+    }
+    ctx.is_claimed(vid, pid)
 }
 
 fn apply_fast_pair(s: &mut DeviceStatus, b: &ble::FastPairBattery) {
@@ -191,9 +206,7 @@ pub fn poll(ctx: &mut PollContext) {
     drop(sets);
     if complete {
         // Missing connection properties are inconclusive. Keep such devices eligible.
-        let active = container_addr.iter().chain(&container_le)
-            .filter(|(cid, _)| container_conn.get(*cid) != Some(&false))
-            .map(|(_, &addr)| addr);
+        let active = container_addr.iter().chain(&container_le).filter(|(cid, _)| container_conn.get(*cid) != Some(&false)).map(|(_, &addr)| addr);
         ble::retain_gatt_links(active);
     }
 
@@ -202,7 +215,7 @@ pub fn poll(ctx: &mut PollContext) {
     let mut hid_ids: BTreeMap<String, (u16, u16)> = BTreeMap::new();
     for c in &ctx.colls {
         let Some(cont) = container_of_interface(&c.path) else { continue };
-        if ctx.is_claimed(c.vid, c.pid) {
+        if container_reported(ctx, c.vid, c.pid, &cont) {
             reported.insert(cont.clone());
         }
         hid_ids.insert(cont, (c.vid, c.pid));
@@ -239,10 +252,19 @@ pub fn poll(ctx: &mut PollContext) {
         if !connected {
             continue;
         }
-        let mut s = DeviceStatus { key: format!("bt:{cid}"), ..Default::default() };
+        let mut s = DeviceStatus { key: format!("bt:{cid}"), bt_container: cid.clone(), ..Default::default() };
         s.name = container_name.get(cid).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| found.map(|f| f.name.clone()).unwrap_or_default());
         if s.name.is_empty() {
             s.name = "Bluetooth device".into();
+        }
+        // A Logitech device already read over HID++ keeps its key when a poll misses the HID++ read:
+        // Windows' level is shown under that key, and without a fresh level the last one stays shown
+        // by the HID++ entry itself (ferloom #1047).
+        if let Some((key, name)) = super::logitech::bluetooth_alias(cid)
+            && found.is_some()
+        {
+            s.key = key;
+            s.name = name;
         }
         if is_duplicate(&s, &ctx.out) {
             continue;
@@ -317,5 +339,75 @@ mod tests {
         assert_eq!(guess_kind("JBL Go 3 Speaker"), DeviceKind::Speaker);
         assert_eq!(DeviceKind::Speaker.glyph(), '\u{E7F5}');
         assert_eq!(DeviceKind::Speaker.label_en(), crate::i18n::n_("Speaker"));
+    }
+
+    fn bt(container: &str, name: &str, percent: i32) -> DeviceStatus {
+        DeviceStatus {
+            key: format!("bt:{container}"),
+            name: name.into(),
+            via: "Bluetooth".into(),
+            percent,
+            bt_container: container.into(),
+            ..Default::default()
+        }
+    }
+
+    // Scenarios from upstream tests/xbox_bluetooth_identity_test.cpp (b906ea2 / 8f0a86d).
+    #[test]
+    fn two_same_named_bluetooth_devices_stay_apart() {
+        let first = bt("{4ECA5F3F-7FD8-5F0A-96FD-CFE00AC01DAA}", "Xbox Wireless Controller", 78);
+        let second = bt("{44444444-1111-2222-3333-555555555555}", "Xbox Wireless Controller", 56);
+        assert!(!is_duplicate(&second, &[first.clone()]));
+        assert!(!is_duplicate(&first, &[second])); // regardless of enumeration order
+        // The same physical device again: one entry even under a different display name.
+        let renamed = DeviceStatus { name: "Xbox Wireless Controller (renamed)".into(), ..first.clone() };
+        assert!(is_duplicate(&renamed, &[first]));
+    }
+
+    #[test]
+    fn logitech_hidpp_and_bluetooth_share_one_entry() {
+        let container = "{12345678-1234-5678-90AB-CDEF12345678}";
+        let mut logi = DeviceStatus {
+            key: "logi:unit:TESTUNIT".into(),
+            name: "Logi POP Mouse".into(),
+            via: "USB / Bluetooth".into(),
+            kind: DeviceKind::Mouse,
+            vid: LOGITECH_VID,
+            bt_container: container.into(),
+            ..Default::default()
+        };
+        let pop = bt(container, "Logi POP Mouse", 90);
+        assert!(is_duplicate(&pop, &[logi.clone()])); // different keys and names, one container
+        // Two identical POP Mouse units are distinct physical devices and both remain visible.
+        let second = bt("{87654321-4321-8765-BA09-FEDC87654321}", "Logi POP Mouse", 80);
+        assert!(!is_duplicate(&second, &[logi.clone()]));
+        // A receiver row that is off says nothing about the Bluetooth link (ferloom #818).
+        logi.connected = false;
+        logi.bt_container = String::new();
+        assert!(!is_duplicate(&pop, &[logi.clone()]));
+        logi.connected = true;
+        assert!(!is_duplicate(&pop, &[logi])); // an awake USB receiver can be a different unit
+    }
+
+    #[test]
+    fn logitech_product_claim_does_not_hide_a_second_bluetooth_container() {
+        let mut ctx = PollContext::default();
+        let pid = 0xB378;
+        ctx.add(bt("first", "Logitech MX Keys S", 82), LOGITECH_VID, pid);
+        assert!(ctx.is_claimed(LOGITECH_VID, pid));
+        assert!(container_reported(&ctx, LOGITECH_VID, pid, "first"));
+        assert!(!container_reported(&ctx, LOGITECH_VID, pid, "second"));
+        assert!(!is_duplicate(&bt("second", "Logitech MX Keys S", 55), &ctx.out));
+        ctx.out[0].connected = false;
+        assert!(!container_reported(&ctx, LOGITECH_VID, pid, "first"));
+    }
+
+    #[test]
+    fn vendor_name_fallback_still_hides_the_windows_entry() {
+        let buds = DeviceStatus { key: "galaxybuds:x".into(), name: "Galaxy Buds3 Pro".into(), ..Default::default() };
+        assert!(is_duplicate(&bt("{CCCCCCCC-1111-2222-3333-444444444444}", "Galaxy Buds3 Pro", 70), &[buds]));
+        let cable = DeviceStatus { key: "jabra:253F".into(), name: "Jabra Evolve3 85".into(), via: "USB cable".into(), ..Default::default() };
+        assert!(is_duplicate(&bt("{DDDDDDDD}", "Jabra Evolve3 85", 49), &[cable.clone()]));
+        assert!(!is_duplicate(&bt("{FFFFFFFF}", "Jabra Evolve3 85 Pro", 60), &[cable]));
     }
 }

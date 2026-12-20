@@ -23,6 +23,7 @@ pub mod i18n;
 pub mod install;
 pub mod listen;
 pub mod main_window;
+pub mod refresh_policy;
 pub mod releases;
 pub mod rename;
 pub mod report;

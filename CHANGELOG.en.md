@@ -4,6 +4,15 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.2.0 · December 18, 2026
+
+- Logitech devices over Bluetooth no longer appear twice when a HID++ read misses an answer: Windows' level is shown under the device's existing key, keeping history and rules. Two physical devices with the same name stay separate (by their Windows container id).
+- The Logitech C534 receiver gets one extra wake ping per receiver per poll, only after a timed-out wait; explicit receiver errors are never retried.
+- New devices: Rapoo on the 24AE:1214 receiver (13-byte status report), Logitech G325 LIGHTSPEED (046D:0B21) and GameSir G7 Pro 8K on the 3537:10B8 receiver. The 1214 and 10B8 support is ported from upstream without hardware verification.
+- After sign-in, resume and device arrivals BatteryHub re-polls on a bounded schedule (3/7/15 s after sign-in; 3/5/10/15 s after resume and arrivals) until the expected devices report a level. The retries never postpone the Quick sleep rule's Windows timer restore: after wake it continues only on a confirmed fresh charge below 100%.
+- The **Diagnostics** tab can copy a known hardware model, connection and reading availability. For devices with an unverified model it shows the device type.
+- GameSir 3537:10B8 can fall back to a valid Windows capacity reading or show a connected controller with unavailable battery data when the vendor query times out.
+
 ## v1.1.14 · December 14, 2026
 
 - **Quick sleep while charging** can use a detected ATK N9 Ultra or N9 Pro USB power connection when the headset cannot return a battery percentage. A confirmed unplug restores the original Windows timers if no other selected device is charging. A wake check still requires a fresh battery report to keep the rule active.

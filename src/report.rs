@@ -13,6 +13,7 @@ use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_Class, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPKEY_Device_Service,
 };
 
+use crate::device::DeviceStatus;
 use crate::drivers::sdi::{CLASS_OF_DEVICE, DevNode, DevSet};
 use crate::hid::{self, HidColl};
 use crate::i18n::{tr, trf};
@@ -367,6 +368,41 @@ pub struct Live {
     pub asleep: bool,
 }
 
+/// Short device info for the clipboard (Diagnostics -> "Copy device info"): the model, how it is
+/// connected and whether its battery is readable. The model comes only from a driver table.
+/// A custom display name or a Bluetooth advertisement can identify a person or a unit.
+pub fn device_info(device: &DeviceStatus) -> String {
+    let model = device.hardware_model.map_or_else(|| device.kind.label(), str::to_owned);
+    let mut out = format!("BatteryHub {}\n", crate::install::version_label());
+    out += &trf("Model: {model}", &[("model", &model)]);
+    out.push('\n');
+    let mut connection = match device.via.as_str() {
+        channel @ ("2.4 GHz receiver" | "2.4 GHz dongle" | "Bluetooth" | "HID" | "Logitech receiver" | "Corsair receiver" | "Razer receiver"
+        | "Jabra Link 390" | "USB / Bluetooth" | "USB base station" | "UWB base station" | "USB cable" | "Virtual controller" | "Wireless adapter"
+        | "Xbox Wireless" | "Xbox Wireless / Bluetooth" | "DSX (UDP)") => tr(channel),
+        _ => "?".into(),
+    };
+    if let Some((vid, pid)) = device.hw {
+        connection += &format!(" ({vid:04X}:{pid:04X})");
+    }
+    out += &trf("Connection: {connection}", &[("connection", &connection)]);
+    out.push('\n');
+    let battery = if !device.connected {
+        tr("disconnected")
+    } else if device.asleep {
+        tr("asleep")
+    } else if !device.measurement_held && (0..=100).contains(&device.percent) {
+        format!("{}%", device.percent)
+    } else if device.charging && (device.charge_reported || device.usb_charge_power == Some(true)) {
+        tr("charging")
+    } else {
+        tr("No fresh data")
+    };
+    out += &trf("Battery: {state}", &[("state", &battery)]);
+    out.push('\n');
+    out
+}
+
 /// The one hardware EQ BatteryHub implements (ATK N9 Ultra receiver). N9 Pro battery is supported
 /// but its EQ is not implemented, so it is not reported as EQ-available.
 fn eq_available(c: &Candidate) -> bool {
@@ -375,13 +411,7 @@ fn eq_available(c: &Candidate) -> bool {
 
 /// The live reading of a candidate, matched by VID/PID or (for Bluetooth) by name.
 fn live_hit<'a>(c: &Candidate, live: &'a [Live]) -> Option<&'a Live> {
-    live.iter().find(|l| {
-        if c.vid != 0 {
-            l.vid == c.vid && l.pid == c.pid
-        } else {
-            c.bluetooth && !l.name.is_empty() && l.name.eq_ignore_ascii_case(&c.name)
-        }
-    })
+    live.iter().find(|l| if c.vid != 0 { l.vid == c.vid && l.pid == c.pid } else { c.bluetooth && !l.name.is_empty() && l.name.eq_ignore_ascii_case(&c.name) })
 }
 
 /// Explicit connection states for the connection wizard, kept separate: the receiver (or the
@@ -484,7 +514,10 @@ pub fn diagnosis(c: Option<&Candidate>, live: &[Live]) -> String {
             out += &trf("Battery read by BatteryHub: yes - {level}.", &[("level", &level)]);
             out.push('\n');
         }
-        None => { out += &tr("Battery read by BatteryHub: no."); out.push('\n'); }
+        None => {
+            out += &tr("Battery read by BatteryHub: no.");
+            out.push('\n');
+        }
     }
     if eq_available(c) {
         out += &tr("Hardware EQ: available (ATK N9 Ultra, 10 bands).");
@@ -494,7 +527,8 @@ pub fn diagnosis(c: Option<&Candidate>, live: &[Live]) -> String {
         out.push('\n');
     }
     if c.hid.iter().any(|h| h.contains("could not open")) {
-        out += "Note: some HID interfaces could not be opened - another program holds them exclusively (\"could not open\", distinct from a hidden interface).\n";
+        out +=
+            "Note: some HID interfaces could not be opened - another program holds them exclusively (\"could not open\", distinct from a hidden interface).\n";
     }
     // A confirmed virtual controller (DSX / ViGEm): its fixed battery is never shown as the
     // physical level. When a physical controller of the same model is present in PnP but its HID
@@ -537,6 +571,7 @@ pub fn diagnosis(c: Option<&Candidate>, live: &[Live]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::DeviceKind;
 
     fn roccat() -> Candidate {
         let mut c = Candidate { vid: 0x1E7D, pid: 0x3A3F, name: "ROCCAT Syn Max Air".into(), ..Default::default() };
@@ -554,6 +589,55 @@ mod tests {
         assert_eq!(parse_ids(r"\\?\hid#{00001124-0000}_vid&0002046d_pid&b023#9"), Some((0x046D, 0xB023)));
         assert_eq!(parse_ids(r"USB\ROOT_HUB30\4&1"), None);
         assert_eq!(interface_of(r"\\?\hid#vid_1e7d&pid_3a3f&mi_03#8"), 3);
+    }
+
+    #[test]
+    fn device_info_is_short_and_carries_no_unit_identifiers() {
+        let d = DeviceStatus {
+            key: "logi:unit:DEADBEEF".into(),
+            name: "Nikita's keyboard 01:23:45:67:89:AB".into(),
+            hardware_model: Some("Logitech MX Keys S"),
+            via: "Bluetooth".into(),
+            kind: DeviceKind::Keyboard,
+            percent: 76,
+            charging: true,
+            charge_reported: true,
+            hw: Some((0x046D, 0xB378)),
+            bt_container: "{12345678-1234-5678-90AB-CDEF12345678}".into(),
+            ..Default::default()
+        };
+        let text = device_info(&d);
+        assert!(text.contains("Logitech MX Keys S"), "{text}");
+        assert!(text.contains("Bluetooth"), "{text}");
+        assert!(text.contains("046D:B378"), "{text}"); // the model revision, not the unit
+        assert!(text.contains("76%"), "{text}");
+        // Nothing that identifies this PC or this unit: no key serial, container id or address.
+        assert!(!text.contains("DEADBEEF"), "{text}");
+        assert!(!text.contains("12345678"), "{text}");
+        assert!(!text.contains("logi:"), "{text}");
+        assert!(!text.contains("Nikita"), "{text}");
+        assert!(!text.contains("01:23"), "{text}");
+        // No reading yet and disconnected states stay explicit, never a made-up percent.
+        let mut unknown = DeviceStatus { name: "Rapoo mouse".into(), via: "2.4 GHz receiver".into(), ..Default::default() };
+        assert!(device_info(&unknown).contains(&tr("No fresh data")));
+        unknown.connected = false;
+        assert!(device_info(&unknown).contains(&tr("disconnected")));
+    }
+
+    #[test]
+    fn device_info_does_not_copy_an_advertised_bluetooth_name() {
+        let device = DeviceStatus {
+            name: "Alice's buds AA:BB:CC:DD:EE:FF".into(),
+            via: "Bluetooth".into(),
+            kind: DeviceKind::Earbuds,
+            level_text: "untrusted description".into(),
+            ..Default::default()
+        };
+        let text = device_info(&device);
+        assert!(text.contains(&DeviceKind::Earbuds.label()));
+        assert!(!text.contains("Alice"));
+        assert!(!text.contains("AA:BB"));
+        assert!(!text.contains("untrusted"));
     }
 
     #[test]

@@ -26,6 +26,7 @@
 //!     [sub][serial x4][..]. The serial is the device's unit id (0x0003), so a device keeps the
 //!     key `logi:unit:<serial>` while it sleeps or when reading its unit id fails (issue #586;
 //!     checked on a G515 LS TKL and a G309 on C547 receivers). Bolt keeps it in 0x50 + n.
+use super::sdi::container_of_interface;
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, guess_kind, hex4, interpolate};
@@ -47,6 +48,9 @@ fn is_bolt_receiver(pid: u16) -> bool {
 enum Reply {
     Ok(Vec<u8>),
     Err(u8),
+    /// No reply within the wait, after the request was sent. Distinct from `None` (no collection
+    /// or a failed send), so a sleeping C534 keyboard can be pinged once more (upstream cb1eb8d).
+    Timeout,
     None,
 }
 
@@ -94,7 +98,7 @@ impl Hidpp {
                 }
             }
         }
-        Reply::None
+        Reply::Timeout
     }
 
     /// HID++ 2.0 call: feature index + function number.
@@ -226,7 +230,7 @@ fn receiver_slots(h: &Hidpp, bolt: bool) -> Option<Vec<Slot>> {
                 answered = true;
                 crate::util::debug_log(|| format!("  slot {n}: empty (error {e:02X})"));
             }
-            Reply::None => {}
+            Reply::Timeout | Reply::None => {}
         }
     }
     if !answered || slots.is_empty() {
@@ -473,6 +477,22 @@ fn remembered_unit(id: &UnitSlot) -> Option<String> {
     UNIT_IDS.lock().ok()?.as_ref()?.get(id).cloned()
 }
 
+/// Key and name of the devices read over their own Bluetooth link, by Windows container id.
+static BT_ALIASES: std::sync::Mutex<Option<HashMap<String, (String, String)>>> = std::sync::Mutex::new(None);
+
+/// A Bluetooth Logitech device that misses a read is still the same device: Windows' own level is
+/// then shown under its key, not as a second entry (ferloom #1047, upstream e9dbdde).
+/// Known only after the first answered read since the app started.
+pub(crate) fn bluetooth_alias(container: &str) -> Option<(String, String)> {
+    BT_ALIASES.lock().ok()?.as_ref()?.get(container).cloned()
+}
+
+fn remember_bluetooth(container: String, key: &str, name: &str) {
+    if let Ok(mut m) = BT_ALIASES.lock() {
+        m.get_or_insert_with(HashMap::new).insert(container, (key.to_string(), name.to_string()));
+    }
+}
+
 /// Identifies the physical device a HID collection belongs to, so two receivers with the same
 /// product id are polled separately (strips "&colNN" and the last "&NNNN" of the instance part).
 fn physical_key(c: &HidColl) -> String {
@@ -491,6 +511,13 @@ fn physical_key(c: &HidColl) -> String {
         inst.truncate(amp);
     }
     format!("{hw}#{inst}")
+}
+
+/// Whether a C534 slot gets its one extra wake ping: only after a timed-out wait on a receiver
+/// slot, never after an explicit receiver error, a failed send, or on the direct Bluetooth link
+/// (upstream cb1eb8d, tests/logitech_c534_wake_test.cpp). `available` is the per-receiver budget.
+fn c534_wake_retry(pid: u16, idx: u8, reply: &Reply, available: bool) -> bool {
+    available && pid == 0xC534 && idx != 0xFF && matches!(reply, Reply::Timeout)
 }
 
 fn poll_device(ctx: &mut PollContext, pid: u16, shorts: &[HidColl], longs: &[HidColl], suffix: &str) -> bool {
@@ -528,6 +555,10 @@ fn poll_device(ctx: &mut PollContext, pid: u16, shorts: &[HidColl], longs: &[Hid
     crate::util::debug_log(|| format!("  indices {indices:?}, slots {slots:?}"));
 
     let mut any = false;
+    // C534 keyboards can take over a second to wake (issue #4116). One extra ping per physical
+    // receiver per poll, not per slot, bounds the added latency (upstream cb1eb8d). Full reads
+    // only: the quick read stays short, a waking keyboard is caught by the next full read.
+    let mut wake_retry_available = pid == 0xC534 && !ctx.quick;
     for idx in indices {
         let mut s = DeviceStatus {
             key: format!("logi:{}{}:{}", hex4(pid), suffix, idx),
@@ -546,14 +577,20 @@ fn poll_device(ctx: &mut PollContext, pid: u16, shorts: &[HidColl], longs: &[Hid
             s.kind = sl.kind;
         }
         let mut found = false;
-        let reply = match slot {
+        let ping_slot = |idx: u8| match slot {
             Some(Slot { link: Some(false), .. }) => ping(idx), // receiver: not linked, short try only
             Some(_) => ping_ms(idx, 2000),
             None => ping(idx),
         };
+        let mut reply = ping_slot(idx);
+        if c534_wake_retry(pid, idx, &reply, wake_retry_available) {
+            wake_retry_available = false;
+            reply = ping_slot(idx);
+        }
         crate::util::debug_log(|| match &reply {
             Reply::Ok(p) => format!("  index {idx}: ping ok {p:02X?}"),
             Reply::Err(e) => format!("  index {idx}: error {e:02X}"),
+            Reply::Timeout => format!("  index {idx}: no reply (timed out)"),
             Reply::None => format!("  index {idx}: no reply"),
         });
         match reply {
@@ -586,6 +623,12 @@ fn poll_device(ctx: &mut PollContext, pid: u16, shorts: &[HidColl], longs: &[Hid
             }
             s.vid = 0x046D;
             s.hw = Some((0x046D, pid));
+            if bluetooth {
+                s.bt_container = container_of_interface(&main.path).unwrap_or_default();
+                if !s.bt_container.is_empty() {
+                    remember_bluetooth(s.bt_container.clone(), &s.key, &s.name);
+                }
+            }
             ctx.out.push(s);
             any = true;
         } else if slot.is_some() {
@@ -752,6 +795,33 @@ mod tests {
         assert_eq!(parse_link_notification(&[0x10, 0xFF, 0x80, 0x02, 0x00, 0x00, 0x00]), None); // the ack
         assert_eq!(parse_link_notification(&[0x10, 0x01, 0x41, 0x00, 0x02, 0xB1, 0x40]), None); // no protocol
         assert_eq!(parse_link_notification(&[0x11, 0x01, 0x41, 0x0C, 0x02, 0xB1, 0x40]), None);
+    }
+
+    // Policy scenarios from upstream tests/logitech_c534_wake_test.cpp (cb1eb8d, issue #4116).
+    #[test]
+    fn c534_wake_retry_is_one_per_receiver_and_only_on_timeout() {
+        // A sleeping slot: the first ping times out, the retry is allowed once.
+        assert!(c534_wake_retry(0xC534, 1, &Reply::Timeout, true));
+        assert!(!c534_wake_retry(0xC534, 1, &Reply::Timeout, false)); // budget used
+        assert!(!c534_wake_retry(0xC534, 2, &Reply::Timeout, false)); // another slot, same receiver
+        // Explicit receiver errors and failed sends are never retried.
+        assert!(!c534_wake_retry(0xC534, 1, &Reply::Err(0x08), true)); // empty slot
+        assert!(!c534_wake_retry(0xC534, 1, &Reply::Err(0x09), true)); // offline
+        assert!(!c534_wake_retry(0xC534, 1, &Reply::Err(0x01), true)); // HID++ 1.0
+        assert!(!c534_wake_retry(0xC534, 1, &Reply::None, true)); // write failure / no collection
+        assert!(!c534_wake_retry(0xC534, 1, &Reply::Ok(vec![2, 0, 0x5A]), true)); // answered
+        // Other receivers keep their single ping; the direct Bluetooth link is not a receiver slot.
+        assert!(!c534_wake_retry(0xC548, 1, &Reply::Timeout, true));
+        assert!(!c534_wake_retry(0xC534, 0xFF, &Reply::Timeout, true));
+    }
+
+    #[test]
+    fn bluetooth_alias_keeps_the_hidpp_key() {
+        // ferloom #1047: a missed HID++ read must not add a second "bt:" entry - the Bluetooth
+        // fallback shows Windows' level under the key the device already has (history, rules).
+        remember_bluetooth("{TEST-ALIAS-CONTAINER}".into(), "logi:unit:F550A06C", "Logitech MX Keys S");
+        assert_eq!(bluetooth_alias("{TEST-ALIAS-CONTAINER}"), Some(("logi:unit:F550A06C".to_string(), "Logitech MX Keys S".to_string())));
+        assert_eq!(bluetooth_alias("{TEST-ALIAS-UNKNOWN}"), None);
     }
 
     #[test]

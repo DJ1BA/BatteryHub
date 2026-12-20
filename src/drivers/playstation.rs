@@ -253,6 +253,7 @@ fn no_data(c: &HidColl, hidden: Option<&HiddenPhysical>) -> DeviceStatus {
     DeviceStatus {
         key: format!("ps:{}:{}", hex4(c.pid), fnv1a(&c.path)),
         name: model_name(c.pid).into(),
+        hardware_model: Some(model_name(c.pid)),
         kind: DeviceKind::Gamepad,
         via: "Virtual controller".into(),
         percent: -1,
@@ -279,6 +280,7 @@ fn dsx_status(d: &dsx::DsxDevice, percent: i32, at: u64) -> DeviceStatus {
     DeviceStatus {
         key: dsx::row_key(d),
         name: model_name(d.pid).into(),
+        hardware_model: Some(model_name(d.pid)),
         kind: DeviceKind::Gamepad,
         via: via.into(),
         source: "DSX".into(),
@@ -355,6 +357,7 @@ fn dsx_fallback(direct: &std::collections::BTreeMap<u16, usize>, hidden: &[Hidde
         out.push(DeviceStatus {
             key,
             name: model_name(h.pid).into(),
+            hardware_model: Some(model_name(h.pid)),
             kind: DeviceKind::Gamepad,
             via: if h.bt { "Bluetooth" } else { "USB cable" }.into(),
             percent: -1,
@@ -420,6 +423,7 @@ pub fn poll(ctx: &mut PollContext) {
         let s = DeviceStatus {
             key: format!("ps:{}:{}", hex4(c.pid), fnv1a(&c.path)),
             name: model_name(c.pid).into(),
+            hardware_model: Some(model_name(c.pid)),
             kind: DeviceKind::Gamepad,
             via: via.into(),
             percent: pct,

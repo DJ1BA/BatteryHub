@@ -44,6 +44,11 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Redragon Areson `25A7:FA4A`; Steam Controller `28DE:1305` | Новые идентификаторы приёмников / Battery reads from these receiver IDs |
 | PMO Wave 75 Pro RGB with QMK/VIA `36B0:3002` | На проверенной прошивке процент не получен. Нужны данные по конкретной ревизии / The tested firmware returned no percentage. The exact revision needs investigation |
 | JBL Go 3 and A2DP speakers | Процент зависит от наличия отдельного источника данных о батарее / A battery level depends on the device exposing a separate battery source |
+| Rapoo receiver `24AE:1214` | 13-байтовый отчёт 07 перенесён из апстрима (0585d08) без проверки на железе. Нужны процент и признак зарядки / The 13-byte report 07 is ported from upstream (0585d08) without a hardware check. Percentage and charging flag need confirmation |
+| Logitech G325 LIGHTSPEED `046D:0B21` | Протокол `50 23` из HeadsetControl #581 / HaloBattery; нужна проверка на гарнитуре / The `50 23` protocol from HeadsetControl #581 / HaloBattery needs a hardware check |
+| GameSir G7 Pro 8K receiver `3537:10B8` | Тот же отчёт 12, что у 10C5/10C6 (6fb2572); ревизия не тестировалась / The same report 12 as 10C5/10C6 (6fb2572); the revision is untested |
+| Logitech C534 receiver `046D:C534` | Повторный wake-ping после таймаута (cb1eb8d, #4116): проверить пробуждение клавиатуры / The wake retry after a timeout (cb1eb8d, #4116): verify a sleeping keyboard wakes |
+| Logitech HID++ device over Bluetooth | Дедупликация по контейнеру Windows (ferloom #1047): одно устройство — одна запись при пропущенном чтении; два одноимённых устройства раздельны / Container-based dedup (ferloom #1047): one device keeps one entry on a missed read; two same-named devices stay apart |
 
 ## Драйверы | Drivers
 
@@ -52,7 +57,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Категория / Category | Устройства и семейства / Models and families |
 | --- | --- |
 | Гарнитуры / Headsets | ATK N9 Ultra and N9 Pro, ATK Mercury I and M1 |
-| Гарнитуры / Headsets | Logitech G321, G435, G533, G735, G PRO X 2, G522; ASTRO A20 X, A50 Gen 4, A50 Gen 5, A50 X |
+| Гарнитуры / Headsets | Logitech G321, G325, G435, G533, G735, G PRO X 2, G522; ASTRO A20 X, A50 Gen 4, A50 Gen 5, A50 X |
 | Гарнитуры / Headsets | SteelSeries Arctis and Arctis Nova families, Nova Pro Wireless, Nova Pro Omni, Nova Elite, and GameBuds |
 | Гарнитуры / Headsets | Razer BlackShark V3, V3 X and V2 Pro variants, Kraken V3 Pro, Barracuda X (2022), Barracuda X Chroma, Nari |
 | Гарнитуры / Headsets | Corsair Void and Void v2, HS70 Pro, HS80 MAX, HS80 RGB, Virtuoso XT |
@@ -60,7 +65,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Гарнитуры / Headsets | ASUS ROG Pelta; Audeze Maxwell and Maxwell 2; Fractal Design Scape; Jabra headsets on Link 390; JBL Quantum 800; ROCCAT Syn Max Air; Sony INZONE H5 and PULSE 3D |
 | Гарнитуры / Headsets | MCHOSE V9 Pro, V9 Pro 2, V9 Turbo+ and X9 |
 | Мыши / Mice | Logitech Unifying, Bolt and LIGHTSPEED; supported Razer, SteelSeries Aerox, Prime and Rival; ASUS ROG/TUF and OMNI; Corsair Slipstream, Scimitar Elite SE, M65 RGB Ultra |
-| Мыши / Mice | ATK/VXE NK NANO, 8K and ZERO; Rapoo VT3 Max Gen2 and VT9 PRO; Keychron M1–M7 and Nape Pro; HyperX Pulsefire Saga Pro and Haste 2 Wireless |
+| Мыши / Mice | ATK/VXE NK NANO, 8K and ZERO; Rapoo VT3 Max Gen2, VT9 PRO and the 24AE:1214 receiver; Keychron M1–M7 and Nape Pro; HyperX Pulsefire Saga Pro and Haste 2 Wireless |
 | Мыши / Mice | MCHOSE K7, K7 V2 Ultra+, L7, M7, A7 and G3 V2; AULA X9 Ultra, V9 and V9 Max+; AJAZZ AJ139 V2 MC, AJ159P, AJ159 APEX and AJ179-family receivers; AM Infinity 8K |
 | Мыши / Mice | Pulsar, Kysona, LAMZU, VGN, Red Square, Ardor, Scyrox V6 and V8, Gravastar Mercury X, IO Aurora, Dark Project ME5 Pro and Force One Phantom PRO on supported CompX receivers |
 | Мыши / Mice | Attack Shark, Delux and Inphic on supported Xenta receivers; Attack Shark R3, EWEADN GS01, AJAZZ and Akko Air 01 on supported Rongyuan receivers; EWEADN X23 Pro |
@@ -70,5 +75,5 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Клавиатуры / Keyboards | Supported Logitech, Razer, ASUS ROG OMNI and Keychron receivers; AULA F75 / F87 Pro / F87 Pro V2C / F99 / F99 Pro / F108 Pro, AJAZZ AK820 MAX / AK35I Pro V3 / AK980 V2, DAREU EK75 Pro, MCHOSE G75 V2 / G87 V2 / K99 V3 |
 | Клавиатуры / Keyboards | Supported PMO, WOBKEY, Cidoo and EVO80 wireless receivers; VGN, VXE and ATK models using the supported Evision interface |
 | Геймпады / Controllers | Sony DualShock 4, DualSense and DualSense Edge; Nintendo Joy-Con and Switch Pro; supported Xbox or XInput controllers; Steam Controller (2026) |
-| Геймпады / Controllers | Flydigi Apex 6 / Apex 6 Pro / Vader 5 Pro, BEITONG KP70 / KP20, GameSir G7 Pro 8K PC (Aimlabs) in XInput mode |
+| Геймпады / Controllers | Flydigi Apex 6 / Apex 6 Pro / Vader 5 Pro, BEITONG KP70 / KP20, GameSir G7 Pro 8K PC (Aimlabs) in XInput mode and on the 3537:10B8 receiver |
 | Bluetooth and standard HID | Apple AirPods and supported Beats; Moto Buds / Buds+ / Bass; Bluetooth Battery Service, Fast Pair, standard HID Battery Strength; phones with available Bluetooth battery data are experimental |

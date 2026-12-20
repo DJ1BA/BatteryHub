@@ -685,6 +685,7 @@ fn poll_families(ctx: &mut PollContext, only: Option<&[(u16, u16)]>) {
         let base = DeviceStatus {
             key: format!("atk-serial:{}", hex4(f.receiver)),
             name: f.name.into(),
+            hardware_model: Some(f.name),
             kind: DeviceKind::Headset,
             // ATK HUB can hold the port while the user changes settings or leaves it in the tray.
             // Keep the last real N9 Ultra reading dimmed during that gap.

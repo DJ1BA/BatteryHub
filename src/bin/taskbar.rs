@@ -6,16 +6,17 @@
 #![windows_subsystem = "windows"]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use batteryhub::cardfx::{BlurScratch, CardBg, CardContent, Layer, compose_card};
 use batteryhub::charge_sleep;
 use batteryhub::device::Missing;
 use batteryhub::gui;
 use batteryhub::i18n::{n_, tr, trf};
+use batteryhub::refresh_policy::{self, Wake};
 use batteryhub::settings;
 use batteryhub::stats::fmt_hours;
 use batteryhub::ui::{self, rgb, split};
@@ -449,6 +450,14 @@ struct App {
     charge_resume: bool,
     charge_suspended: bool,
     skip_charge_result: bool,
+    /// Bounded re-poll schedule after sign-in, resume and device arrivals (upstream 63c16dd).
+    /// It never touches TIMER_CHARGE_RESUME: the Windows power timers are restored on their own
+    /// deadline even while the widget keeps re-reading levels.
+    refresh: refresh_policy::Monitor,
+    skip_refresh_result: bool,
+    next_poll_at: Option<Instant>,
+    /// Devices connected and awake when the PC went to sleep: the resume check waits for them.
+    awake_before_suspend: BTreeSet<String>,
     loaded: bool,
     /// A refresh started from the menu: show the ↻ indicator until it finishes.
     manual: bool,
@@ -572,8 +581,8 @@ struct App {
     tray: BTreeMap<String, (u32, HICON)>,
     /// Last Bluetooth connection signature (connect / disconnect detection).
     bt_sig: u64,
-    /// A device change arrived while a read was running: read again as soon as it finishes.
-    pending_change: bool,
+    /// Full read requested while another read owns the device handles.
+    pending_poll: Option<Wake>,
     /// Receivers / cables (vid, pid) whose device reported "off" in the last read.
     offline_hw: HashSet<(u16, u16)>,
     /// Light taskbar theme and the optional extra gap (TaskbarOffset), read once and again only
@@ -3767,7 +3776,8 @@ impl App {
         let now = batteryhub::history::now_secs();
         let gap = batteryhub::history::gap_limit(refresh_minutes());
         for s in fresh {
-            if s.connected && !s.asleep && !s.measurement_held && s.percent >= 0 && !s.key.starts_with("demo:") && !settings::battery_only(SETTINGS_KEY, &s.key) {
+            if s.connected && !s.asleep && !s.measurement_held && s.percent >= 0 && !s.key.starts_with("demo:") && !settings::battery_only(SETTINGS_KEY, &s.key)
+            {
                 self.history.record(&s.key, now, s.percent, s.charging, s.is_full(), gap);
                 if let Some(b) = s.buds {
                     for (side, level, charging) in [("L", b.left, b.left_charging), ("R", b.right, b.right_charging)] {
@@ -4871,15 +4881,79 @@ impl App {
         }
     }
 
+    fn arm_poll_timer(&mut self, delay_ms: u32) {
+        self.next_poll_at = Some(Instant::now() + Duration::from_millis(u64::from(delay_ms)));
+        unsafe { SetTimer(Some(self.main), TIMER_POLL, delay_ms, None) };
+    }
+
+    fn disarm_poll_timer(&mut self) {
+        if self.next_poll_at.take().is_some() {
+            let _ = unsafe { KillTimer(Some(self.main), TIMER_POLL) };
+        }
+    }
+
+    fn poll_timer_fired(&mut self) {
+        let Some(deadline) = self.next_poll_at else { return };
+        if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            let delay_ms = remaining.as_millis() as u32 + 1;
+            unsafe { SetTimer(Some(self.main), TIMER_POLL, delay_ms, None) };
+            return;
+        }
+        self.disarm_poll_timer();
+        self.start_poll_for(Wake::Timer);
+    }
+
+    fn interval_changed(&mut self, minutes: u32) {
+        if !self.polling && !self.charge_suspended && self.refresh.current() == refresh_policy::Mode::Idle {
+            self.arm_poll_timer(minutes * 60_000);
+        }
+    }
+
+    fn start_pending_poll(&mut self) {
+        if let Some(wake) = self.pending_poll.take() {
+            self.start_poll_for(wake);
+        }
+    }
+
+    /// A device arrived / left: re-poll until one that had no level reports one (upstream 63c16dd).
+    /// A startup or resume check in progress already polls often enough and is kept.
+    fn begin_arrival_check(&mut self) {
+        let ready: BTreeSet<String> = self
+            .devices
+            .values()
+            .filter(|t| refresh_policy::has_current_level(&t.status) && !t.status.key.starts_with("demo:"))
+            .map(|t| t.status.key.clone())
+            .collect();
+        self.refresh.begin_arrival(ready);
+    }
+
+    fn awake_devices(&self) -> BTreeSet<String> {
+        self.devices
+            .values()
+            .filter(|t| t.status.connected && !t.status.asleep && !t.status.key.starts_with("demo:"))
+            .map(|t| t.status.key.clone())
+            .collect()
+    }
+
     fn start_poll(&mut self) {
+        self.start_poll_for(Wake::Manual);
+    }
+
+    fn start_poll_for(&mut self, wake: Wake) {
+        if self.charge_suspended {
+            return;
+        }
         if self.polling {
-            // A read (full or quick) is running: if this one is for a device change, do it right
-            // after, instead of losing it.
             if self.devchange || self.forget {
-                self.pending_change = true;
+                self.pending_poll = Some(Wake::DeviceChange);
+            } else if wake != Wake::Manual {
+                self.pending_poll = self.pending_poll.max(Some(wake));
             }
             return;
         }
+        self.disarm_poll_timer();
+        self.refresh.on_poll_started(wake);
+        self.devchange |= wake == Wake::DeviceChange;
         self.polling = true;
         // Enumerate the devices again only when something may have changed; a periodic read
         // reuses the device list (and still notices added / removed HID devices).
@@ -4974,6 +5048,7 @@ impl App {
     /// Merges a quick read: only devices behind the receivers in `ids` are updated or removed.
     fn on_quick_result(&mut self, mut fresh: Vec<DeviceStatus>, ids: &[(u16, u16)]) {
         self.charge_reading(&fresh, false);
+        self.skip_refresh_result = false;
         self.polling = false;
         self.canonicalize(&mut fresh);
         let keys: HashSet<String> = fresh.iter().map(|s| s.key.clone()).collect();
@@ -4999,10 +5074,7 @@ impl App {
             self.offline_hw.remove(id);
         }
         self.merge(fresh);
-        if std::mem::take(&mut self.pending_change) {
-            self.devchange = true;
-            self.start_poll();
-        }
+        self.start_pending_poll();
     }
 
     /// Adds / updates the devices of a read; devices reporting "off" are removed and their
@@ -5519,9 +5591,11 @@ impl App {
 
     fn on_result(&mut self, mut fresh: Vec<DeviceStatus>) {
         self.charge_reading(&fresh, true);
-        fresh.extend(demo_devices());
         self.infer_charging(&mut fresh);
         self.canonicalize(&mut fresh);
+        let result = (!std::mem::take(&mut self.skip_refresh_result)).then_some(fresh.as_slice());
+        let delay = self.refresh.delay_after_poll(result, refresh_minutes() * 60_000);
+        fresh.extend(demo_devices());
         self.polling = false;
         self.loaded = true;
         self.manual = false;
@@ -5558,9 +5632,9 @@ impl App {
         self.merge(fresh);
         let live: HashSet<String> = self.devices.keys().cloned().collect();
         self.ring_charge.retain(|k, _| live.contains(k));
-        if std::mem::take(&mut self.pending_change) {
-            self.devchange = true;
-            self.start_poll();
+        self.start_pending_poll();
+        if !self.polling && !self.charge_suspended {
+            self.arm_poll_timer(delay);
         }
         if let Some(pair) = self.find_duplicate_pair() {
             self.duplicate_prompt = Some(pair);
@@ -5960,7 +6034,7 @@ fn prepare_main_window(main: HWND) {
     batteryhub::main_window::set_settings_hook(move || {
         let minutes = refresh_minutes();
         if applied_interval.replace(minutes) != minutes {
-            unsafe { SetTimer(Some(main), TIMER_POLL, minutes * 60_000, None) };
+            with_app(|a| a.interval_changed(minutes));
         }
         let on_change = batteryhub::util::reg_get_dword(SETTINGS_KEY, "RefreshOnDeviceChange").unwrap_or(1) != 0;
         ON_CHANGE.store(u8::from(on_change), std::sync::atomic::Ordering::Relaxed);
@@ -7022,7 +7096,7 @@ unsafe fn show_menu_once(from: Option<HWND>, pt: POINT) -> bool {
                 id if (ID_INTERVAL_BASE..ID_INTERVAL_BASE + INTERVALS.len()).contains(&id) => {
                     let minutes = INTERVALS[id - ID_INTERVAL_BASE].0;
                     save_dword("RefreshMinutes", minutes);
-                    SetTimer(Some(main), TIMER_POLL, minutes * 60_000, None);
+                    with_app(|a| a.interval_changed(minutes));
                 }
                 id if id >= settings::MERGE_ID_BASE => {
                     if let Some((dev, target)) = settings::decode_merge_id(id)
@@ -7860,11 +7934,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_TIMER => {
                 with_app(|a| match wp.0 {
-                    TIMER_POLL => a.start_poll(),
+                    TIMER_POLL => a.poll_timer_fired(),
                     TIMER_DEVCHANGE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DEVCHANGE);
-                        a.devchange = true;
-                        a.start_poll();
+                        a.start_poll_for(Wake::DeviceChange);
                     }
                     TIMER_CHARGE_RESUME => a.charge_resume_timeout(),
                     TIMER_QUICK => a.start_quick(),
@@ -7905,6 +7978,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                             let sig = batteryhub::drivers::bluetooth::connection_signature();
                             if sig != a.bt_sig {
                                 a.bt_sig = sig;
+                                a.begin_arrival_check();
                                 SetTimer(Some(hwnd), TIMER_DEVCHANGE, 1500, None);
                             }
                             trim_memory();
@@ -7924,6 +7998,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // node change): read again once things settle, if the user left that option on.
             WM_DEVICECHANGE_MSG if matches!(wp.0, DBT_DEVNODES_CHANGED | DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) => {
                 if refresh_on_change() {
+                    with_app(|a| a.begin_arrival_check());
                     SetTimer(Some(hwnd), TIMER_DEVCHANGE, 1500, None);
                 }
                 LRESULT(1)
@@ -8036,18 +8111,34 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_POWERBROADCAST if wp.0 == PBT_APMSUSPEND => {
                 with_app(|a| {
+                    a.awake_before_suspend = a.awake_devices();
                     a.charge_suspended = true;
                     a.charge_resume = false;
+                    a.refresh.reset();
+                    a.pending_poll = None;
+                    a.disarm_poll_timer();
+                    let _ = KillTimer(Some(hwnd), TIMER_DEVCHANGE);
                     let _ = KillTimer(Some(hwnd), TIMER_CHARGE_RESUME);
                     a.save_history_now();
                 });
                 LRESULT(1)
             }
             WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC => {
-                if refresh_on_change() {
-                    SetTimer(Some(hwnd), TIMER_DEVCHANGE, 5000, None);
-                }
-                with_app(|a| a.charge_resume());
+                with_app(|a| {
+                    if refresh_on_change() && (a.charge_suspended || a.refresh.current() != refresh_policy::Mode::Resume) {
+                        let awake = if a.charge_suspended { std::mem::take(&mut a.awake_before_suspend) } else { a.awake_devices() };
+                        a.disarm_poll_timer();
+                        a.skip_refresh_result = a.polling;
+                        a.refresh.begin_resume(awake);
+                        SetTimer(Some(hwnd), TIMER_DEVCHANGE, 5000, None);
+                    } else if a.charge_suspended {
+                        a.awake_before_suspend.clear();
+                        if !a.polling {
+                            a.arm_poll_timer(refresh_minutes() * 60_000);
+                        }
+                    }
+                    a.charge_resume();
+                });
                 LRESULT(1)
             }
             WM_TIMECHANGE => {
@@ -8430,6 +8521,9 @@ fn main() {
                 a.sync_mirrors();
             }
             a.bt_sig = batteryhub::drivers::bluetooth::connection_signature();
+            // Sign-in: receivers can enumerate before their wireless link is up - re-read at
+            // 3/7/15 s even when the first poll looks complete (upstream 63c16dd).
+            a.refresh.begin_startup();
             a.start_poll();
         });
         n9::init(main);
@@ -8442,7 +8536,6 @@ fn main() {
                 | windows::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT,
             windows::Win32::UI::Input::KeyboardAndMouse::VK_F12.0 as u32,
         );
-        SetTimer(Some(main), TIMER_POLL, refresh_minutes() * 60_000, None);
         SetTimer(Some(main), TIMER_PLACE, 1000, None);
         // Copies hide over full-screen windows at once, not only at the next placement tick.
         let _ = windows::Win32::UI::Accessibility::SetWinEventHook(
@@ -8484,6 +8577,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_reader_queues_one_follow_up_without_spending_retry_steps() {
+        let mut app = App { polling: true, ..App::default() };
+        app.refresh.begin_resume(["rapoo:1417".into()].into());
+        for _ in 0..5 {
+            app.start_poll_for(Wake::Timer);
+        }
+        assert_eq!(app.pending_poll, Some(Wake::Timer));
+        assert_eq!(app.refresh.delay_after_poll(Some(&[]), 60_000), 3_000);
+        app.start_poll_for(Wake::DeviceChange);
+        app.start_poll_for(Wake::Timer);
+        assert_eq!(app.pending_poll, Some(Wake::DeviceChange));
+        assert_eq!(app.refresh.delay_after_poll(Some(&[]), 60_000), 3_000);
+    }
 
     #[test]
     fn widget_size_and_spacing_independently_reduce_the_space_needed() {

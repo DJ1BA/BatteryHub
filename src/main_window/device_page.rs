@@ -31,6 +31,7 @@ const TAB_SOUND: i32 = 325;
 const TAB_DIAGNOSTICS: i32 = 326;
 const REPORT: i32 = 327;
 const PARAMETERS_SHORTCUT: i32 = 328;
+const COPY_INFO: i32 = 329;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tab {
@@ -47,6 +48,8 @@ pub(super) struct DevicePage {
     pub tab: Tab,
     pending: Option<i32>,
     renaming: bool,
+    /// "Copy device info" result shown on the Diagnostics tab: Some(true) copied, Some(false) failed.
+    copied: Option<bool>,
 }
 
 pub(super) fn start_rename() {
@@ -54,7 +57,7 @@ pub(super) fn start_rename() {
 }
 
 pub(super) fn handles(id: i32) -> bool {
-    id != NAME && (TAB_CHARGE..=PARAMETERS_SHORTCUT).contains(&id)
+    id != NAME && (TAB_CHARGE..=COPY_INFO).contains(&id)
 }
 
 impl DevicePage {
@@ -64,7 +67,7 @@ impl DevicePage {
     }
 
     pub(super) fn new(device: DeviceStatus, parameters: bool) -> Self {
-        Self { device, tab: if parameters { Tab::Parameters } else { Tab::Charge }, pending: None, renaming: false }
+        Self { device, tab: if parameters { Tab::Parameters } else { Tab::Charge }, pending: None, renaming: false, copied: None }
     }
 }
 
@@ -223,6 +226,12 @@ pub(super) fn command(h: HWND, id: i32) {
         }
         REPORT => {
             crate::report_window::show_for_device(&device);
+            return;
+        }
+        COPY_INFO => {
+            let ok = crate::report_window::copy_to_clipboard(h, &crate::report::device_info(&device));
+            STATE.with(|s| s.borrow_mut().device_page.as_mut().unwrap().copied = Some(ok));
+            repaint(h);
             return;
         }
         DSX => launch_dsx(h),
@@ -452,10 +461,14 @@ fn diagnostics(p: &mut surface::Page<'_>, device: &DeviceStatus) {
         }
         if detail {
             actions.push((REPORT, tr("Connection report"), false));
+            actions.push((COPY_INFO, tr("Copy device info"), false));
         }
         p.actions(&actions);
         if detail {
             p.note(p.text(IDC_FRESHNESS));
+            if let Some(ok) = p.state.device_page.as_ref().and_then(|page| page.copied) {
+                p.note(if ok { tr("Device info copied to the clipboard.") } else { tr("Couldn't copy to the clipboard. Please try again.") });
+            }
         }
     });
 }

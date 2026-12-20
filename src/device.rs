@@ -103,6 +103,8 @@ pub struct DeviceStatus {
     /// Stable identity across polls.
     pub key: String,
     pub name: String,
+    /// A model name from a driver table. Display names can come from the user or a Bluetooth advertisement.
+    pub hardware_model: Option<&'static str>,
     /// "2.4 GHz receiver", "Bluetooth", "USB cable", ...
     pub via: String,
     /// Where the last value came from, when known (e.g. "ATK HUB" when the vendor app's tray
@@ -147,6 +149,10 @@ pub struct DeviceStatus {
     /// link - or None when it is not read over HID (Bluetooth properties, BLE broadcasts, XInput).
     /// When that hardware is gone, the device is gone too (not "asleep").
     pub hw: Option<(u16, u16)>,
+    /// Windows device container id of the physical device on a Bluetooth link (empty otherwise).
+    /// One device keeps one tray entry when its reading moves between a vendor driver and the
+    /// Bluetooth fallback; two devices with the same name have different containers and stay apart.
+    pub bt_container: String,
 }
 
 impl Default for DeviceStatus {
@@ -154,6 +160,7 @@ impl Default for DeviceStatus {
         Self {
             key: String::new(),
             name: String::new(),
+            hardware_model: None,
             via: String::new(),
             source: String::new(),
             kind: DeviceKind::Other,
@@ -175,6 +182,7 @@ impl Default for DeviceStatus {
             measurement_held: false,
             vid: 0,
             hw: None,
+            bt_container: String::new(),
         }
     }
 }
@@ -407,6 +415,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::steam::poll_quick(&mut ctx); // short listen only; the full read waits for 0x43
     drivers::steelseries::poll(&mut ctx);
     drivers::logitech_g321::poll(&mut ctx);
+    drivers::logitech_g325::poll(&mut ctx);
     drivers::logitech_prox2::poll(&mut ctx);
     drivers::logitech_g435::poll(&mut ctx);
     drivers::logitech_g735::poll(&mut ctx);
@@ -594,6 +603,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::sony_pulse3d::poll(&mut ctx);
     drivers::steelseries::poll(&mut ctx);
     drivers::logitech_g321::poll(&mut ctx);
+    drivers::logitech_g325::poll(&mut ctx);
     drivers::logitech_prox2::poll(&mut ctx);
     drivers::logitech_g435::poll(&mut ctx);
     drivers::logitech_g735::poll(&mut ctx);

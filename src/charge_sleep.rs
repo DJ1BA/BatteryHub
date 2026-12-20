@@ -814,7 +814,9 @@ mod tests {
 
     #[test]
     fn resume_restores_full_or_unverified_and_does_not_rearm_until_new_charge() {
-        for reading in [Charge::Full, Charge::Unknown, Charge::ChargingWithoutLevel] {
+        // After wake only a confirmed fresh charge below 100% keeps the quick sleep: full,
+        // unknown, cached or level-less charging all restore the Windows timers.
+        for reading in [Charge::Full, Charge::Unknown, Charge::Cached, Charge::ChargingWithoutLevel] {
             let mut power = TestPower::new(2700, 0);
             let mut session = Session { rule: rule(), ..Session::default() };
             session.observe(&mut power, |_| Charge::Charging, Poll::Full);
