@@ -54,6 +54,8 @@ const WM_SAME_NAME_PROMPT: u32 = WM_APP + 10;
 const WM_FOREGROUND: u32 = WM_APP + 20;
 /// A background write of the history finished (wparam: 1 = written).
 const WM_HISTORY_SAVED: u32 = WM_APP + 9;
+/// The MT760 background listener stored a new report: merge its newest reading.
+const WM_RAPOO_PUSH: u32 = WM_APP + 35;
 // Not exported by the windows crate's WindowsAndMessaging module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_POLL: usize = 1;
@@ -5099,9 +5101,60 @@ impl App {
         });
     }
 
+    /// A live-listener device (the MT760) that a read found without a fresh level keeps its last
+    /// known value as held: from the tracked device, else from the saved history (shown as stale at
+    /// start-up). A held value never refreshes the measurement time, adds a history point or drives
+    /// the charging rule. A read that finished after a newer pushed report must not overwrite it:
+    /// the newest measured_at wins.
+    fn hydrate_live_listeners(&mut self, fresh: &mut [DeviceStatus]) {
+        for s in fresh.iter_mut() {
+            if !s.hw.is_some_and(|(v, p)| batteryhub::drivers::rapoo::is_live_listener(v, p)) {
+                continue;
+            }
+            if s.connected && s.percent < 0 {
+                if let Some(prev) = self.devices.get(&s.key).map(|t| &t.status).filter(|p| p.percent >= 0) {
+                    s.percent = prev.percent;
+                    s.charging = prev.charging;
+                    s.full = prev.full;
+                    s.measured_at = prev.measured_at;
+                    s.charge_reported = prev.charge_reported;
+                    s.measurement_held = true;
+                    s.charge_cached = true;
+                } else if let Some(pt) = self.history.latest(&s.key) {
+                    s.percent = i32::from(pt.level);
+                    s.charging = pt.charging();
+                    s.full = pt.full();
+                    s.measured_at = Some(pt.t);
+                    s.measurement_held = true;
+                    s.charge_cached = true;
+                }
+            }
+            if let Some(prev) = self.devices.get(&s.key)
+                && let (Some(pm), Some(sm)) = (prev.status.measured_at, s.measured_at)
+                && pm > sm
+            {
+                s.percent = prev.status.percent;
+                s.charging = prev.status.charging;
+                s.full = prev.status.full;
+                s.measured_at = prev.status.measured_at;
+                s.charge_reported = prev.status.charge_reported;
+                s.measurement_held = prev.status.measurement_held;
+                s.charge_cached = prev.status.charge_cached;
+            }
+        }
+    }
+
+    /// A pushed MT760 report: merge just that device, keeping every other connection as it was.
+    fn on_live_push(&mut self, status: DeviceStatus) {
+        let mut fresh = vec![status];
+        self.canonicalize(&mut fresh);
+        self.merge(fresh);
+    }
+
     /// Adds / updates the devices of a read; devices reporting "off" are removed and their
     /// receiver is remembered for quick checks.
     fn merge(&mut self, mut fresh: Vec<DeviceStatus>) {
+        self.hydrate_live_listeners(&mut fresh);
         self.doubt_zero(&mut fresh);
         self.record_history(&fresh);
         self.remember_devices(&fresh);
@@ -7893,6 +7946,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 trim_memory();
                 LRESULT(0)
             }
+            WM_RAPOO_PUSH => {
+                if let Some(status) = batteryhub::drivers::rapoo::cached_mt760() {
+                    with_app(|a| a.on_live_push(status));
+                    write_status_file();
+                }
+                LRESULT(0)
+            }
             WM_SAME_NAME_PROMPT => {
                 on_same_name_prompt();
                 LRESULT(0)
@@ -8102,6 +8162,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             // Sign-out, restart or shutdown: write the history before the process is ended.
             WM_ENDSESSION if wp.0 != 0 => {
+                batteryhub::drivers::rapoo::stop_mt760(false);
                 with_app(|a| {
                     a.charge_sleep.shutdown();
                     a.save_history_now();
@@ -8109,6 +8170,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 LRESULT(0)
             }
             WM_POWERBROADCAST if wp.0 == PBT_APMSUSPEND => {
+                batteryhub::drivers::rapoo::stop_mt760(false);
                 with_app(|a| {
                     a.awake_before_suspend = a.awake_devices();
                     a.charge_suspended = true;
@@ -8155,6 +8217,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_DESTROY => {
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(hwnd), N9_HOTKEY_ID);
+                batteryhub::drivers::rapoo::stop_mt760(false);
                 with_app(|a| {
                     a.charge_sleep.shutdown();
                     a.save_history_now();
@@ -8522,6 +8585,11 @@ fn main() {
                 a.sync_mirrors();
             }
             a.bt_sig = batteryhub::drivers::bluetooth::connection_signature();
+            // The MT760 listener pushes a new report from its own thread: wake the UI to merge it.
+            let push_hwnd = main.0 as isize;
+            batteryhub::drivers::rapoo::on_push(move || {
+                let _ = PostMessageW(Some(HWND(push_hwnd as *mut c_void)), WM_RAPOO_PUSH, WPARAM(0), LPARAM(0));
+            });
             // Sign-in: receivers can enumerate before their wireless link is up - re-read at
             // 3/7/15 s even when the first poll looks complete (upstream 63c16dd).
             a.refresh.begin_startup();
@@ -8726,6 +8794,52 @@ mod tests {
             app.retain_missing_devices(&poll.out, polled, seen, |_| false);
             assert!(app.visible().is_empty());
         }
+    }
+
+    #[test]
+    fn mt760_hydration_and_newest_reading_win() {
+        let hw = (0x24AE, 0x1870);
+        let key = "rapoo:1870";
+        let mut app = App::default();
+        app.history.record(key, 100, 85, false, false, 960);
+        let base = DeviceStatus { key: key.into(), name: "Rapoo MT760".into(), kind: DeviceKind::Mouse, hw: Some(hw), grace_sec: 1800, ..Default::default() };
+
+        // No fresh level yet: the saved history value is shown as held, with its original time.
+        let mut fresh = vec![DeviceStatus { percent: -1, ..base.clone() }];
+        app.hydrate_live_listeners(&mut fresh);
+        assert_eq!((fresh[0].percent, fresh[0].measurement_held, fresh[0].measured_at), (85, true, Some(100)));
+        assert!(!fresh[0].charge_reported); // a historical value is not a fresh power report
+
+        // A live reading at t=120 is now tracked.
+        app.devices.insert(
+            key.into(),
+            Tracked {
+                status: DeviceStatus { percent: 84, measured_at: Some(120), charge_reported: true, ..base.clone() },
+                seen: Instant::now(),
+                reported: "Rapoo MT760".into(),
+            },
+        );
+
+        // A poll that finished after a newer push carries an older snapshot: it must not overwrite it.
+        let mut stale = vec![DeviceStatus { percent: 85, measured_at: Some(110), measurement_held: true, charge_cached: true, charge_reported: true, ..base.clone() }];
+        app.hydrate_live_listeners(&mut stale);
+        assert_eq!((stale[0].percent, stale[0].measured_at), (84, Some(120)));
+
+        // A newer pushed reading wins over the tracked one.
+        let mut newer = vec![DeviceStatus { percent: 80, measured_at: Some(130), charge_reported: true, ..base.clone() }];
+        app.hydrate_live_listeners(&mut newer);
+        assert_eq!((newer[0].percent, newer[0].measured_at), (80, Some(130)));
+
+        // A read with no fresh level holds the tracked value and its time, marked held.
+        let mut held = vec![DeviceStatus { percent: -1, ..base.clone() }];
+        app.hydrate_live_listeners(&mut held);
+        assert_eq!((held[0].percent, held[0].measurement_held, held[0].measured_at), (84, true, Some(120)));
+        assert_eq!(crate::charge_sleep::Charge::from_reading(&held[0]), crate::charge_sleep::Charge::Unknown);
+
+        // A device that is not a live listener is left alone.
+        let mut other = vec![DeviceStatus { key: "bt:x".into(), percent: -1, hw: Some((0x1234, 0x5678)), ..Default::default() }];
+        app.hydrate_live_listeners(&mut other);
+        assert_eq!(other[0].percent, -1);
     }
 
     #[test]
