@@ -5,7 +5,7 @@
 ## English
 
 - **Проверено / Confirmed** means the listed feature and connection were checked on real hardware. The table identifies checks performed in this edition and reports from upstream contributors.
-- **Драйвер доступен / Implemented** means BatteryHub 1.1.7 includes a driver for the named model or family. This edition has no separate confirmation for that model and revision.
+- **Драйвер доступен / Implemented** means BatteryHub 1.2.2 includes a driver for the named model or family. This edition has no separate confirmation for that model and revision.
 - **Нужно подтвердить / Needs confirmation** identifies a specific scenario that still needs a hardware check. Battery percentage, charging state, and EQ are verified independently.
 
 Match the model, revision, firmware, and connection. To report a result, include your BatteryHub version and a redacted connection report. [Suggest a device](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Device support guide](DEVICE-SUPPORT.en.md)
@@ -13,7 +13,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 ## Русский
 
 - **Проверено / Confirmed** — есть проверка на реальном устройстве для указанной функции и способа подключения. В таблице отмечено, где проверка выполнена в этой ветке, а где опубликована участниками исходного проекта.
-- **Драйвер доступен / Implemented** — поддержка заложена в драйвере 1.1.7. Для этой модели и ревизии нет отдельного подтверждения в этой ветке.
+- **Драйвер доступен / Implemented** — поддержка заложена в драйвере 1.2.2. Для этой модели и ревизии нет отдельного подтверждения в этой ветке.
 - **Нужно подтвердить / Needs confirmation** — указан конкретный сценарий, для которого ещё нужна проверка. Статус зарядки, процент и EQ оцениваются отдельно.
 
 Сверяйте модель, ревизию, прошивку и тип подключения. Чтобы добавить результат проверки, укажите версию BatteryHub и приложите обезличенный отчёт. [Предложить устройство](https://github.com/DJ1BA/BatteryHub/issues/new/choose) · [Руководство](DEVICE-SUPPORT.md)
@@ -28,8 +28,11 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Hitscan Hyperlight X | 8K receiver `3770:0300` | Заряд подтверждён в исходном проекте / Battery reading reported by an upstream contributor |
 | SteelSeries Arctis Nova Pro Omni; Corsair Scimitar Elite SE | For the latter, Slipstream `1B1C:2B00` | Поддержка заряда проверялась участником исходного проекта / Battery support was checked by an upstream contributor |
 | WLmouse Beast X 4K (Gen.1) | Приёмник `36A7:A887` и кабель `36A7:A888` | Уровень 95–97 % и переключение признака зарядки с кабелем проверены автором исправления в исходном проекте (ferloom 17b1f95); в этой ветке перенос без аппаратной проверки / Level 95–97 % and the charging flag toggling with the cable checked by the fix's author upstream (ferloom 17b1f95); ported here without a hardware check |
+| Rapoo MT760 | Приёмник 2,4 ГГц `24AE:1870` | Процент и признак зарядки проверены на реальном MT760 автором патча в исходном проекте (ferloom c98e6b0, Randsome-Arisa, #1196); в этой ветке перенос без аппаратной проверки / Percent and charging flag checked on a real MT760 by the patch author upstream (ferloom c98e6b0, Randsome-Arisa, #1196); ported here without a hardware check |
+| Sony WH-1000XM5 (одиночная батарея / single battery) | Bluetooth RFCOMM, сервис `956c7b26-…` | Определение возможностей v2 перед чтением батареи проверено на WH-1000XM5 в исходном проекте (krisgfx9 2fab40de, Oleg Lozinski); в этой ветке без аппаратной проверки / The v2 capability query before the battery read checked on a WH-1000XM5 upstream (krisgfx9 2fab40de, Oleg Lozinski); no hardware check in this edition |
+| Sony WF-C510 (L/R) | Bluetooth RFCOMM, VID `0001054C` | Раздельные уровни левого и правого наушников и определение Sony по VID проверены на WF-C510 в исходном проекте (krisgfx9 2e53b979, Afonso Ribeiro); в этой ветке без аппаратной проверки / Separate left/right levels and Sony VID detection checked on a WF-C510 upstream (krisgfx9 2e53b979, Afonso Ribeiro); no hardware check in this edition |
 
-Источники сведений / Evidence. [Драйверы 1.1.7 / Tagged drivers](https://github.com/DJ1BA/BatteryHub/tree/v1.1.7/src/drivers) · [Таблица исходного проекта / Upstream device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor#supported-devices)
+Источники сведений / Evidence. [Драйверы 1.2.2 / Tagged drivers](https://github.com/DJ1BA/BatteryHub/tree/v1.2.2/src/drivers) · [Таблица исходного проекта / Upstream device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor#supported-devices)
 
 ## Нужно подтвердить | Needs confirmation
 
@@ -51,10 +54,13 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Logitech C534 receiver `046D:C534` | Повторный wake-ping после таймаута (cb1eb8d, #4116): проверить пробуждение клавиатуры / The wake retry after a timeout (cb1eb8d, #4116): verify a sleeping keyboard wakes |
 | Logitech HID++ device over Bluetooth | Дедупликация по контейнеру Windows (ferloom #1047): одно устройство — одна запись при пропущенном чтении; два одноимённых устройства раздельны / Container-based dedup (ferloom #1047): one device keeps one entry on a missed read; two same-named devices stay apart |
 | Thunderobot ML903 NearLink `369B:0024` | Процент подтверждён на реальном устройстве в исходном C++-проекте (krisgfx9 f12bb47, Axthyr; ключ и имя сохранены в d3bf472). Rust-порт ferloom d5e2867 перенесён без аппаратной проверки в этой ветке; признак зарядки не заявлен и не запускает быстрый сон / Percentage confirmed on real hardware in the original C++ project (krisgfx9 f12bb47, Axthyr; key and name kept in d3bf472). The ferloom d5e2867 Rust port is carried without a hardware check in this edition; no charging flag is claimed, so quick sleep is never started |
+| Rapoo MT760 `24AE:1870` | Перенос ferloom c98e6b0 без проверки на железе в этой ветке. Проверить процент и признак зарядки при движении, удержание последнего значения в простое и фактическое время замера, а также завершение слушателя при отключении приёмника / Ported from ferloom c98e6b0 without a hardware check here. Verify percent and charging while moving, the held last value and real measurement time while idle, and listener teardown on unplug |
+| Sony MDR по Bluetooth (WH/WF/LinkBuds) | Перенос ferloom 64b34d0 и krisgfx9 2fab40de / 2e53b979 / f9848661 без проверки на железе в этой ветке. Проверить одиночный уровень WH-1000XM5 без запроса L/R, раздельные уровни и кейс TWS, отсутствие стороны, резервное чтение Windows при ошибке RFCOMM и отсутствие дублей по контейнеру / Ported from ferloom 64b34d0 and krisgfx9 2fab40de / 2e53b979 / f9848661 without a hardware check here. Verify the WH-1000XM5 single level without an L/R query, TWS left/right and case, a missing side, the Windows fallback on RFCOMM error and container dedup |
+| Rapoo VT3S Max `24AE:1421` | 19-байтовый отчёт 07 перенесён из ferloom 64b34d0 (захват #1288) без проверки на железе; состояние 0 на батарее, процент 35, PID 4621 внутри кадра. Отдельный USB-кабель 4621 не подтверждён / The 19-byte report 07 ported from ferloom 64b34d0 (capture #1288) without a hardware check; state 0 on battery, 35 %, pid 4621 inside the frame. The separate USB cable 4621 is unconfirmed |
 
 ## Драйверы | Drivers
 
-Модели и семейства с реализацией чтения заряда в 1.1.7. Не все подключения и функции подтверждены на железе. / Models and families with a battery implementation in 1.1.7. Hardware confirmation varies by connection and feature.
+Модели и семейства с реализацией чтения заряда в 1.2.2. Не все подключения и функции подтверждены на железе. / Models and families with a battery implementation in 1.2.2. Hardware confirmation varies by connection and feature.
 
 | Категория / Category | Устройства и семейства / Models and families |
 | --- | --- |
@@ -67,7 +73,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Гарнитуры / Headsets | ASUS ROG Pelta; Audeze Maxwell and Maxwell 2; Fractal Design Scape; Jabra headsets on Link 390; JBL Quantum 800; ROCCAT Syn Max Air; Sony INZONE H5 and PULSE 3D |
 | Гарнитуры / Headsets | MCHOSE V9 Pro, V9 Pro 2, V9 Turbo+ and X9 |
 | Мыши / Mice | Logitech Unifying, Bolt and LIGHTSPEED; supported Razer, SteelSeries Aerox, Prime and Rival; ASUS ROG/TUF and OMNI; Corsair Slipstream, Scimitar Elite SE, M65 RGB Ultra |
-| Мыши / Mice | ATK/VXE NK NANO, 8K and ZERO; Rapoo VT3 Max Gen2, VT9 PRO and the 24AE:1214 receiver; Keychron M1–M7 and Nape Pro; HyperX Pulsefire Saga Pro and Haste 2 Wireless |
+| Мыши / Mice | ATK/VXE NK NANO, 8K and ZERO; Rapoo VT3 Max Gen2, VT3S Max (`24AE:1421`), VT9 PRO, MT760 (`24AE:1870`) and the 24AE:1214 receiver; Keychron M1–M7 and Nape Pro; HyperX Pulsefire Saga Pro and Haste 2 Wireless |
 | Мыши / Mice | MCHOSE K7, K7 V2 Ultra+, L7, M7, A7 and G3 V2; AULA X9 Ultra, V9 and V9 Max+; AJAZZ AJ139 V2 MC, AJ159P, AJ159 APEX and AJ179-family receivers; AM Infinity 8K |
 | Мыши / Mice | Pulsar, Kysona, LAMZU, VGN, Red Square, Ardor, Scyrox V6 and V8, Gravastar Mercury X, IO Aurora, Dark Project ME5 Pro and Force One Phantom PRO on supported CompX receivers |
 | Мыши / Mice | Attack Shark, Delux and Inphic on supported Xenta receivers; Attack Shark R3, EWEADN GS01, AJAZZ and Akko Air 01 on supported Rongyuan receivers; EWEADN X23 Pro |
@@ -78,4 +84,4 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Клавиатуры / Keyboards | Supported PMO, WOBKEY, Cidoo and EVO80 wireless receivers; VGN, VXE and ATK models using the supported Evision interface |
 | Геймпады / Controllers | Sony DualShock 4, DualSense and DualSense Edge; Nintendo Joy-Con and Switch Pro; supported Xbox or XInput controllers; Steam Controller (2026) |
 | Геймпады / Controllers | Flydigi Apex 6 / Apex 6 Pro / Vader 5 Pro, BEITONG KP70 / KP20, GameSir G7 Pro 8K PC (Aimlabs) in XInput mode and on the 3537:10B8 receiver |
-| Bluetooth and standard HID | Apple AirPods and supported Beats; Moto Buds / Buds+ / Bass; Bluetooth Battery Service, Fast Pair, standard HID Battery Strength; phones with available Bluetooth battery data are experimental |
+| Bluetooth and standard HID | Apple AirPods and supported Beats; Moto Buds / Buds+ / Bass; Sony Headphones Connect (MDR) headphones and earbuds over RFCOMM (WH / WF / LinkBuds, protocol v1 and v2); Bluetooth Battery Service, Fast Pair, standard HID Battery Strength; phones with available Bluetooth battery data are experimental |

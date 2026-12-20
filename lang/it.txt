@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = Attiva. Le modifiche ai timer si applicano alla prossima ricarica.
 Waiting for a new charging session. = In attesa di un nuovo ciclo di ricarica.
 Waiting for charging to begin. = In attesa dell’inizio della ricarica.
+Waiting for charging data. = In attesa dei dati di ricarica.
 Keep Windows timer = Mantieni il timer di Windows
 Never = Mai
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = L’ibernazione è disattivata o non disponibile in Windows. Il timer viene salvato per quando sarà disponibile.

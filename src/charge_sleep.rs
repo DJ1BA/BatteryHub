@@ -53,7 +53,9 @@ impl Rule {
         } else {
             (!keys.is_empty()).then(|| keys.to_owned()).into_iter().collect()
         };
-        Self { enabled: enabled && !devices.is_empty(), devices, sleep, hibernate }
+        // The master switch is kept independently of the selection: an enabled rule with no devices
+        // waits for a choice instead of applying timers, and stays enabled across a restart.
+        Self { enabled, devices, sleep, hibernate }
     }
 
     pub fn save(&self) -> bool {
@@ -256,6 +258,14 @@ impl Session {
         }
         self.blocked_devices.retain(|key| reading(key) != Charge::OnBattery);
         if !self.rule.enabled {
+            return;
+        }
+        // An enabled rule with no selected device applies no timers and restores any active session.
+        if self.rule.devices.is_empty() {
+            self.active.clear();
+            if self.original.is_some() {
+                self.restore(power);
+            }
             return;
         }
         // Account for every device in this reading before deciding whether to restore.
@@ -615,7 +625,10 @@ mod tests {
         let configured = Rule { devices: ["usb:mouse".into(), "ble:Клавиатура|лапки::".into()].into(), ..rule() };
         assert_eq!(Rule::decode(&configured.encode()), configured);
         assert_eq!(Rule::decode("v2|1|5|20|1:я"), Rule::default());
-        assert!(!Rule::decode("1|5||").enabled);
+        // The master switch is kept even with an empty selection (it waits for a choice); a malformed
+        // device list still falls back to the disabled default above.
+        let empty = Rule::decode("1|5||");
+        assert!(empty.enabled && empty.devices.is_empty());
     }
 
     #[test]
@@ -699,6 +712,109 @@ mod tests {
         let mut session = Session { rule: Rule { enabled: false, ..rule() }, ..Session::default() };
         session.observe(&mut power, |_| Charge::Charging, Poll::Full);
         assert_eq!(power.saves, 0);
+    }
+
+    #[test]
+    fn a_held_mt760_or_sony_cache_never_starts_or_holds_quick_sleep() {
+        // The flags the MT760 listener and the Sony RFCOMM session put on a held reading (idle, or
+        // cached from before a wake): the level stays shown, but the power flag is not fresh.
+        let mt760_held = DeviceStatus { key: "rapoo:1870".into(), percent: 80, charging: true, charge_reported: true, measurement_held: true, charge_cached: true, ..Default::default() };
+        let sony_held = DeviceStatus { key: "bt:{C}".into(), percent: 70, charging: true, charge_reported: false, measurement_held: true, charge_cached: true, ..Default::default() };
+        assert_eq!(Charge::from_reading(&mt760_held), Charge::Unknown);
+        assert_eq!(Charge::from_reading(&sony_held), Charge::Unknown);
+
+        // A held cache does not start the rule.
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: rule(), ..Session::default() };
+        session.observe(&mut power, |_| Charge::from_reading(&mt760_held), Poll::Full);
+        session.observe(&mut power, |_| Charge::from_reading(&sony_held), Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+
+        // A fresh charge starts it; after wake the held cache must not keep the short timers.
+        let fresh = DeviceStatus { percent: 80, charging: true, charge_reported: true, ..Default::default() };
+        session.observe(&mut power, |_| Charge::from_reading(&fresh), Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        session.observe(&mut power, |_| Charge::from_reading(&mt760_held), Poll::AfterResume);
+        assert_eq!(power.first_plan(), (2700, 0)); // the original Windows timers are restored
+        session.observe(&mut power, |_| Charge::from_reading(&sony_held), Poll::AfterResume);
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
+    fn an_enabled_rule_with_an_empty_selection_round_trips_and_applies_no_timers() {
+        let rule = Rule { enabled: true, devices: Default::default(), sleep: 5, hibernate: Some(20) };
+        // The master switch survives a restart independently of the (empty) selection.
+        assert_eq!(Rule::decode(&rule.encode()), rule);
+        assert!(!Rule::default().enabled); // first install: disabled
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule, ..Session::default() };
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
+    fn a_percent_only_dualsense_waits_but_a_fresh_hid_charge_applies() {
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: ["dualsense".into()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        // DSX gives a percent and a connection type, no charging flag: selected, but no timers.
+        let dsx = DeviceStatus { key: "dualsense".into(), percent: 30, connected: true, source: "DSX".into(), ..Default::default() };
+        assert_eq!(Charge::from_reading(&dsx), Charge::Unknown);
+        session.observe(&mut power, |_| Charge::from_reading(&dsx), Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+        // The physical DualSense over HID reports a trustworthy charging flag.
+        let hid = DeviceStatus { key: "dualsense".into(), percent: 30, charging: true, charge_reported: true, connected: true, ..Default::default() };
+        assert_eq!(Charge::from_reading(&hid), Charge::Charging);
+        session.observe(&mut power, |_| Charge::from_reading(&hid), Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+    }
+
+    #[test]
+    fn deselecting_the_last_charging_device_restores_timers_and_keeps_the_rule_enabled() {
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: ["mouse".into()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // Remove the last device: the rule stays enabled, the timers are restored at once.
+        let empty = Rule { devices: Default::default(), ..rule };
+        session.configure(&mut power, empty.clone());
+        assert_eq!(power.first_plan(), (2700, 0));
+        assert!(empty.enabled);
+        assert_eq!(session.state(), State::Waiting);
+    }
+
+    #[test]
+    fn two_selected_devices_keep_short_mode_while_one_still_charges() {
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: two_devices(), ..Session::default() };
+        session.observe(&mut power, |_| Charge::Charging, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // One stops, the other still confirmedly charges: the short mode continues.
+        session.observe(&mut power, |key| if key == "mouse" { Charge::OnBattery } else { Charge::Charging }, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert!(session.original.is_some());
+        // Both stop: restore.
+        session.observe(&mut power, |_| Charge::OnBattery, Poll::Full);
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
+    fn wake_with_a_stale_dualsense_report_restores_timers() {
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: ["dualsense".into()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        let fresh = DeviceStatus { key: "dualsense".into(), percent: 30, charging: true, charge_reported: true, connected: true, ..Default::default() };
+        session.observe(&mut power, |_| Charge::from_reading(&fresh), Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // After wake, a held pre-wake report is not a fresh charge: the short timers do not stay.
+        let held = DeviceStatus { measurement_held: true, charge_cached: true, ..fresh };
+        assert_eq!(Charge::from_reading(&held), Charge::Unknown);
+        session.observe(&mut power, |_| Charge::from_reading(&held), Poll::AfterResume);
+        assert_eq!(power.first_plan(), (2700, 0));
     }
 
     #[test]

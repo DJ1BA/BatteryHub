@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = Aktif. Perubahan waktu berlaku pada pengisian berikutnya.
 Waiting for a new charging session. = Menunggu sesi pengisian baru.
 Waiting for charging to begin. = Menunggu pengisian dimulai.
+Waiting for charging data. = Menunggu data pengisian.
 Keep Windows timer = Pertahankan waktu Windows
 Never = Tidak pernah
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = Hibernasi dinonaktifkan atau tidak tersedia di Windows. Waktu disimpan untuk digunakan saat hibernasi tersedia.

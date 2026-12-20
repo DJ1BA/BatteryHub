@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = Правило активно. Изменения таймеров вступят в силу при следующей зарядке.
 Waiting for a new charging session. = Ожидается новое начало зарядки.
 Waiting for charging to begin. = Ожидается начало зарядки.
+Waiting for charging data. = Ожидание данных о зарядке.
 Keep Windows timer = Как в Windows
 Never = Никогда
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = Гибернация отключена или недоступна в Windows. Таймер сохранён и будет применяться, когда гибернация станет доступна.

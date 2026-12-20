@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = Aktivní. Změny časovačů se použijí při příštím nabíjení.
 Waiting for a new charging session. = Čeká se na nové nabíjení.
 Waiting for charging to begin. = Čeká se na zahájení nabíjení.
+Waiting for charging data. = Čeká se na data o nabíjení.
 Keep Windows timer = Podle nastavení Windows
 Never = Nikdy
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = Hibernace je ve Windows vypnutá nebo nedostupná. Časovač je uložen pro případ, že bude dostupná.

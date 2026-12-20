@@ -205,7 +205,9 @@ impl Page<'_> {
                 title: device.title.clone(),
                 kind: Kind::Toggle(device.checked),
                 action: Some(Action::ChargeDevice(index)),
-                enabled: device.checked || device.available,
+                // Any real device can be toggled, including one that only reports a percent; the
+                // "Charging status unavailable" note in the title explains the wait.
+                enabled: true,
             });
             self.y += height;
         }

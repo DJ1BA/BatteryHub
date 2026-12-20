@@ -150,7 +150,6 @@ struct ChargeRuleDevice {
     key: String,
     title: String,
     checked: bool,
-    available: bool,
 }
 
 thread_local! {
@@ -731,6 +730,7 @@ fn refresh_charge_rule() {
             _ if rule.devices.is_empty() => tr("Select one or more devices."),
             _ if !rule.enabled => String::new(),
             RuleState::WaitForNewCharge => tr("Waiting for a new charging session."),
+            _ if !selected_charge_confirmed(&state.devices, &rule) => tr("Waiting for charging data."),
             _ => tr("Waiting for charging to begin."),
         };
         state.choices.insert(
@@ -758,7 +758,18 @@ fn refresh_charge_rule() {
         );
     });
     set_checked(IDC_CHARGE_RULE_ENABLED, rule.enabled);
-    enable(IDC_CHARGE_RULE_ENABLED, !rule.devices.is_empty());
+    // The master switch is always available, even with an empty selection; it is kept separately
+    // from the device list and an enabled rule with no choice simply waits for one.
+    enable(IDC_CHARGE_RULE_ENABLED, true);
+}
+
+/// Whether any selected device currently gives a trustworthy charge status (not just a percent).
+/// Used to tell "waiting for charging data" apart from "waiting for charging to begin".
+fn selected_charge_confirmed(live: &[crate::device::DeviceStatus], rule: &crate::charge_sleep::Rule) -> bool {
+    use crate::charge_sleep::Charge;
+    live.iter().filter(|d| rule.devices.contains(&d.key)).any(|d| {
+        matches!(Charge::from_reading(d), Charge::OnBattery | Charge::Charging | Charge::Full | Charge::ChargingWithoutLevel)
+    })
 }
 
 fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge_sleep::Rule) -> Vec<ChargeRuleDevice> {
@@ -779,7 +790,7 @@ fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge
                 None
             };
             let title = reason.map_or_else(|| d.name.clone(), |reason| format!("{} · {reason}", d.name));
-            ChargeRuleDevice { key: d.key.clone(), title, checked: rule.devices.contains(&d.key), available }
+            ChargeRuleDevice { key: d.key.clone(), title, checked: rule.devices.contains(&d.key) }
         })
         .collect();
     let offline: Vec<_> = rule.devices.iter().filter(|key| !rows.iter().any(|row| row.key.as_str() == key.as_str())).collect();
@@ -790,23 +801,20 @@ fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge
                 .get(key)
                 .and_then(|line| crate::dashboard::decode_status(line))
                 .map_or_else(|| tr("Selected device is offline"), |(d, _)| format!("{} · {}", d.name, tr("disconnected")));
-            ChargeRuleDevice { key: key.clone(), title, checked: true, available: false }
+            ChargeRuleDevice { key: key.clone(), title, checked: true }
         }));
     }
     rows
 }
 
 fn toggle_charge_device(index: usize) {
-    let Some((key, available)) = STATE.with(|s| s.borrow().charge_rule_devices.get(index).map(|d| (d.key.clone(), d.available))) else { return };
+    let Some(key) = STATE.with(|s| s.borrow().charge_rule_devices.get(index).map(|d| d.key.clone())) else { return };
     let mut rule = crate::charge_sleep::Rule::load();
+    // Any real device can be selected, even one that only reports a percent: selection and applying
+    // timers are independent. Removing the last device keeps the rule enabled (it waits for a new
+    // choice) and the session restores the original timers right away.
     if !rule.devices.remove(&key) {
-        if !available {
-            return;
-        }
         rule.devices.insert(key);
-    }
-    if rule.devices.is_empty() {
-        rule.enabled = false;
     }
     store_charge_rule(rule);
     repaint(wnd());

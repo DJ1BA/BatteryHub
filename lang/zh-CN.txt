@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = 正在生效。计时器变更将在下次开始充电时应用。
 Waiting for a new charging session. = 正在等待下一次充电。
 Waiting for charging to begin. = 正在等待开始充电。
+Waiting for charging data. = 正在等待充电数据。
 Keep Windows timer = 保留 Windows 计时器
 Never = 从不
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = Windows 休眠已关闭或不可用。计时设置已保存，待休眠可用时应用。

@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = Aktiv. Änderungen an den Zeitlimits gelten ab dem nächsten Ladevorgang.
 Waiting for a new charging session. = Warten auf einen neuen Ladevorgang.
 Waiting for charging to begin. = Warten auf den Ladebeginn.
+Waiting for charging data. = Warten auf Ladedaten.
 Keep Windows timer = Windows-Zeitlimit beibehalten
 Never = Nie
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = Der Ruhezustand ist in Windows ausgeschaltet oder nicht verfügbar. Das Zeitlimit bleibt gespeichert.

@@ -128,7 +128,7 @@ fn charge_rule_keeps_both_timers_and_device_selection_in_the_workspace() {
 }
 
 #[test]
-fn charge_rule_lists_independent_switches_and_marks_percent_only_devices_unavailable() {
+fn charge_rule_lists_independent_switches_and_keeps_percent_only_devices_selectable() {
     let mut state = sample();
     state.section = SEC_RULES;
     state.charge_rule_tab = true;
@@ -147,8 +147,49 @@ fn charge_rule_lists_independent_switches_and_marks_percent_only_devices_unavail
     assert_eq!(rows.len(), 3);
     assert!(rows[..2].iter().all(|row| row.enabled && matches!(row.kind, Kind::Toggle(true))));
     assert!(rows[1].title.ends_with(&tr("charging")));
-    assert!(!rows[2].enabled && matches!(rows[2].kind, Kind::Toggle(false)));
+    // The percent-only DualSense (DSX) stays selectable; the note explains the wait for a status.
+    assert!(rows[2].enabled && matches!(rows[2].kind, Kind::Toggle(false)));
+    assert!(rows[2].title.ends_with(&tr("Charging status unavailable")));
+    assert!(layout.controls().any(|(action, _, _)| action == Action::ChargeDevice(2)));
     assert!(layout.controls().any(|(action, _, _)| action == Action::Command(IDC_CHARGE_RULE_ENABLED)));
+}
+
+#[test]
+fn charge_rule_master_switch_stays_available_with_an_empty_selection() {
+    let mut state = sample();
+    state.section = SEC_RULES;
+    state.charge_rule_tab = true;
+    // An enabled rule with no selected device: the master switch is still offered, and the status
+    // asks for a choice rather than applying timers.
+    let rule = crate::charge_sleep::Rule { enabled: true, devices: Default::default(), ..Default::default() };
+    state.charge_rule_devices = charge_device_rows(&state.devices, &rule);
+    state.text.insert(IDC_CHARGE_RULE_STATUS, tr("Select one or more devices."));
+    let layout = build_layout(&state, 620, 386);
+    assert!(layout.controls().any(|(action, _, _)| action == Action::Command(IDC_CHARGE_RULE_ENABLED)));
+    assert!(layout.page.iter().any(|row| row.title == tr("Select one or more devices.")));
+    // Every real device row can still be checked.
+    let rows: Vec<_> = layout.page.iter().filter(|row| matches!(row.action, Some(Action::ChargeDevice(_)))).collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.enabled));
+}
+
+#[test]
+fn charge_rule_compact_window_keeps_master_switch_and_rows_reachable() {
+    let mut state = sample();
+    state.section = SEC_RULES;
+    state.charge_rule_tab = true;
+    state.devices[2].charge_reported = false; // percent-only DualSense
+    let rule = crate::charge_sleep::Rule { enabled: true, devices: Default::default(), ..Default::default() };
+    state.charge_rule_devices = charge_device_rows(&state.devices, &rule);
+    // A narrow, short workspace: the master switch and the device toggles stay within the width.
+    let layout = build_layout(&state, 480, 360);
+    for (action, bounds, _) in layout.controls() {
+        if matches!(action, Action::Command(IDC_CHARGE_RULE_ENABLED) | Action::ChargeDevice(_)) {
+            assert!(bounds.right() <= 480, "charging control clipped at {} px", bounds.right());
+        }
+    }
+    assert!(layout.controls().any(|(action, _, _)| action == Action::Command(IDC_CHARGE_RULE_ENABLED)));
+    assert!(layout.controls().any(|(action, _, _)| action == Action::ChargeDevice(2)));
 }
 
 #[test]

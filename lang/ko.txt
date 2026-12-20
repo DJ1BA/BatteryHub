@@ -572,6 +572,7 @@ Could not change the Windows power timers. BatteryHub will retry any pending res
 Active. Timer changes apply the next time charging starts. = 적용 중입니다. 타이머 변경 사항은 다음 충전부터 적용됩니다.
 Waiting for a new charging session. = 새 충전을 기다리는 중입니다.
 Waiting for charging to begin. = 충전 시작을 기다리는 중입니다.
+Waiting for charging data. = 충전 데이터를 기다리는 중입니다.
 Keep Windows timer = Windows 설정 유지
 Never = 사용 안 함
 Hibernation is off or unavailable in Windows. The timer is saved for when it is available. = Windows에서 최대 절전 모드가 꺼져 있거나 지원되지 않습니다. 타이머는 저장되며 최대 절전 모드를 사용할 수 있을 때 적용됩니다.
