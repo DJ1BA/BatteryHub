@@ -410,4 +410,28 @@ mod tests {
         assert!(is_duplicate(&bt("{DDDDDDDD}", "Jabra Evolve3 85", 49), &[cable.clone()]));
         assert!(!is_duplicate(&bt("{FFFFFFFF}", "Jabra Evolve3 85 Pro", 60), &[cable]));
     }
+
+    #[test]
+    fn sony_mdr_reading_suppresses_the_fallback_for_the_same_container_only() {
+        let container = "{AAAA1111-2222-3333-4444-555566667777}";
+        // A fresh Sony MDR reading enriches the bt:{container} entry (earbuds with a case here).
+        let mdr = DeviceStatus {
+            key: format!("bt:{container}"),
+            bt_container: container.into(),
+            name: "WF-1000XM5".into(),
+            via: "Bluetooth".into(),
+            kind: DeviceKind::Earbuds,
+            percent: 65,
+            buds: Some(crate::device::Buds { left: 70, right: 65, case: Some((30, true)), ..Default::default() }),
+            ..Default::default()
+        };
+        // The Windows fallback for the same container is suppressed: one entry, the MDR reading wins.
+        let fallback = bt(container, "WF-1000XM5", 65);
+        assert!(is_duplicate(&fallback, &[mdr.clone()]));
+        // A second, same-named device on a different container stays separate.
+        let other = bt("{BBBB9999-8888-7777-6666-555544443333}", "WF-1000XM5", 50);
+        assert!(!is_duplicate(&other, &[mdr.clone()]));
+        // With no MDR reading (RFCOMM failed), the fallback is not a duplicate and reports the device.
+        assert!(!is_duplicate(&fallback, &[]));
+    }
 }

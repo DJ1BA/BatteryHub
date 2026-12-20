@@ -30,6 +30,8 @@ features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Communication",
   "Win32_Devices_Properties",
+  "Win32_Devices_Bluetooth",
+  "Win32_Networking_WinSock",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Threading",

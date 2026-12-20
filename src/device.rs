@@ -695,6 +695,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::steam::poll(&mut ctx); // listen-only; up to 5 s per live puck slot on a full read
     drivers::moto_buds::poll(&mut ctx);
     drivers::airpods::poll(&mut ctx);
+    drivers::bt_link::poll(&mut ctx); // Sony MDR over RFCOMM; enriches bt:{container}, never waits
     drivers::bluetooth::poll(&mut ctx);
     drivers::generic::poll(&mut ctx);
     drivers::xinput::poll(&mut ctx);
