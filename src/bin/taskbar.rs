@@ -6416,15 +6416,41 @@ fn monitor_id(bar: HWND) -> String {
     let Some(mi) = monitor_info(bar) else { return String::new() };
     let device = batteryhub::util::from_wide(&mi.szDevice);
     unsafe {
-        let mut dd = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        if EnumDisplayDevicesW(&windows::core::HSTRING::from(device.as_str()), 0, &mut dd, 1 /* EDD_GET_DEVICE_INTERFACE_NAME */).as_bool() {
-            let id = batteryhub::util::from_wide(&dd.DeviceID);
-            if !id.is_empty() {
-                return id;
+        // An output can list monitors that are no longer attached (a closed laptop panel) before the
+        // active one: take the first attached record, else the first non-empty id (ferloom fd317e5,
+        // #1168), else the output's "\\.\DISPLAYn".
+        let name = windows::core::HSTRING::from(device.as_str());
+        let mut records = Vec::new();
+        for index in 0..8 {
+            let mut dd = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            if !EnumDisplayDevicesW(&name, index, &mut dd, 1 /* EDD_GET_DEVICE_INTERFACE_NAME */).as_bool() {
+                break;
             }
+            records.push((batteryhub::util::from_wide(&dd.DeviceID), dd.StateFlags.0 & 1 /* DISPLAY_DEVICE_ACTIVE */ != 0));
+        }
+        if let Some(id) = pick_monitor_id(records.into_iter()) {
+            return id;
         }
     }
     device
+}
+
+/// Chooses a monitor's lasting id from its display-device records `(id, attached)`: the first
+/// attached one, else the first non-empty id. Pure so the closed-laptop-panel case can be checked.
+fn pick_monitor_id(records: impl Iterator<Item = (String, bool)>) -> Option<String> {
+    let mut first = None;
+    for (id, attached) in records {
+        if id.is_empty() {
+            continue;
+        }
+        if attached {
+            return Some(id);
+        }
+        if first.is_none() {
+            first = Some(id);
+        }
+    }
+    first
 }
 
 /// "Display 2 (left)": the number Windows gives the display and where it is next to the main one.
@@ -8840,6 +8866,24 @@ mod tests {
         let mut other = vec![DeviceStatus { key: "bt:x".into(), percent: -1, hw: Some((0x1234, 0x5678)), ..Default::default() }];
         app.hydrate_live_listeners(&mut other);
         assert_eq!(other[0].percent, -1);
+    }
+
+    #[test]
+    fn monitor_id_prefers_the_attached_monitor_over_a_closed_panel() {
+        // A closed laptop panel (inactive) listed before the active external monitor: the external
+        // monitor's id wins (ferloom fd317e5, #1168).
+        let panel = r"\\?\DISPLAY#AUO7EAD#4&abc&0&UID0#{guid}".to_string();
+        let external = r"\\?\DISPLAY#DEL4098#5&def&0&UID1#{guid}".to_string();
+        let chosen = pick_monitor_id([(panel.clone(), false), (external.clone(), true)].into_iter());
+        assert_eq!(chosen.as_deref(), Some(external.as_str()));
+        // Order does not matter: the attached one is preferred even when it comes second.
+        assert_eq!(pick_monitor_id([(external.clone(), true), (panel.clone(), false)].into_iter()).as_deref(), Some(external.as_str()));
+        // No attached record: the first non-empty id is kept.
+        assert_eq!(pick_monitor_id([(panel.clone(), false), (external.clone(), false)].into_iter()).as_deref(), Some(panel.as_str()));
+        // Empty ids are skipped.
+        assert_eq!(pick_monitor_id([(String::new(), false), (external.clone(), true)].into_iter()).as_deref(), Some(external.as_str()));
+        assert_eq!(pick_monitor_id([(String::new(), false)].into_iter()), None);
+        assert_eq!(pick_monitor_id([].into_iter()), None);
     }
 
     #[test]
