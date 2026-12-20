@@ -272,7 +272,7 @@ impl DeviceStatus {
 }
 
 /// Connection names drivers use, translated where they are shown.
-pub const CONNECTIONS: [&str; 11] = [
+pub const CONNECTIONS: [&str; 12] = [
     n_("2.4 GHz receiver"),
     n_("2.4 GHz dongle"),
     n_("USB cable"),
@@ -280,6 +280,7 @@ pub const CONNECTIONS: [&str; 11] = [
     n_("Logitech receiver"),
     n_("Razer receiver"),
     n_("Corsair receiver"),
+    n_("NearLink receiver"),
     n_("USB base station"),
     n_("UWB base station"),
     n_("Wireless adapter"),
@@ -500,6 +501,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::machenike::poll(&mut ctx);
     drivers::eweadn_x23::poll(&mut ctx);
     drivers::joycon::poll(&mut ctx);
+    drivers::ml903_nearlink::poll(&mut ctx);
     drivers::playstation::poll(&mut ctx);
     drivers::generic::poll(&mut ctx);
     ctx.out
@@ -688,6 +690,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::machenike::poll(&mut ctx);
     drivers::eweadn_x23::poll(&mut ctx);
     drivers::joycon::poll(&mut ctx);
+    drivers::ml903_nearlink::poll(&mut ctx);
     drivers::playstation::poll(&mut ctx);
     drivers::steam::poll(&mut ctx); // listen-only; up to 5 s per live puck slot on a full read
     drivers::moto_buds::poll(&mut ctx);

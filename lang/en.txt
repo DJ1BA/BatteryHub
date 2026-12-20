@@ -190,6 +190,7 @@ Dock battery: {dock} = Dock battery: {dock}
 Logitech receiver = Logitech receiver
 Razer receiver = Razer receiver
 Corsair receiver = Corsair receiver
+NearLink receiver = NearLink receiver
 USB base station = USB base station
 UWB base station = UWB base station
 Wireless adapter = Wireless adapter

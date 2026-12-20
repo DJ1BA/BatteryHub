@@ -4,16 +4,16 @@
 
 BatteryHub показывает заряд беспроводных устройств на панели задач Windows. Поддерживаемые устройства могут передавать заряд по Bluetooth, через USB-приёмник 2,4 ГГц или по кабелю. Возможности зависят от модели и способа подключения.
 
-**[Скачать для Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Исходники 1.2.0](https://github.com/DJ1BA/BatteryHub/releases/download/v1.2.0/BatteryHub-Source-v1.2.0.zip) · [Сайт](https://dj1ba.github.io/BatteryHub/ru/) · [Совместимость](docs/COMPATIBILITY.md#русский)
+**[Скачать для Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Исходники 1.2.1](https://github.com/DJ1BA/BatteryHub/releases/download/v1.2.1/BatteryHub-Source-v1.2.1.zip) · [Сайт](https://dj1ba.github.io/BatteryHub/ru/) · [Совместимость](docs/COMPATIBILITY.md#русский)
 
 ## Установка
 
-1. Откройте [последний релиз](https://github.com/DJ1BA/BatteryHub/releases/latest) и скачайте **BatteryHub-Taskbar-Setup** из раздела **Assets**. В релизе 1.2.0 рядом лежит **BatteryHub-Source-v1.2.0.zip** с исходниками этой сборки.
-2. При желании сверьте хеш файла с **SHA256SUMS.txt** из того же релиза. В PowerShell выполните `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.2.0.exe -Algorithm SHA256`.
+1. Откройте [последний релиз](https://github.com/DJ1BA/BatteryHub/releases/latest) и скачайте **BatteryHub-Taskbar-Setup** из раздела **Assets**. В релизе 1.2.1 рядом лежит **BatteryHub-Source-v1.2.1.zip** с исходниками этой сборки.
+2. При желании сверьте хеш файла с **SHA256SUMS.txt** из того же релиза. В PowerShell выполните `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.2.1.exe -Algorithm SHA256`.
 3. Запустите установщик. При первой установке выберите **Язык приложения** или оставьте **Как в Windows**. BatteryHub устанавливается для текущего пользователя. При обновлении выбранный ранее язык сохраняется.
 4. Подключите устройство и откройте BatteryHub с панели задач. Для ручного поиска откройте **Справка → Поиск устройств**. Удаление доступно через **Параметры Windows → Приложения → Установленные приложения**.
 
-Сборка предназначена для Windows 10 и 11 на x64. В 1.2.0 обновление выполняется вручную через **Releases**. Установщик 1.2.0 не подписан Authenticode. См. [что означает предупреждение Microsoft Defender SmartScreen](docs/DOWNLOAD-AND-SIGNING.md#русский).
+Сборка предназначена для Windows 10 и 11 на x64. В 1.2.1 обновление выполняется вручную через **Releases**. Установщик 1.2.1 не подписан Authenticode. См. [что означает предупреждение Microsoft Defender SmartScreen](docs/DOWNLOAD-AND-SIGNING.md#русский).
 
 ## Где что находится
 

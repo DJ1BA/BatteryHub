@@ -58,6 +58,7 @@ Connected = Conectat
 Connection = Conexiune
 Controller = Controler
 Corsair receiver = Receptor Corsair
+NearLink receiver = Receptor NearLink
 Could not check for updates:\n{error}\n\nNew versions are also on GitHub:\n{url} = Nu s-au putut verifica actualizările:\n{error}\n\nVersiunile noi sunt disponibile și pe GitHub:\n{url}
 Could not create the language file:\n{error} = Nu s-a putut crea fișierul de limbă:\n{error}
 Could not start the setup:\n{error}\n\n{path} = Nu s-a putut porni programul de instalare:\n{error}\n\n{path}

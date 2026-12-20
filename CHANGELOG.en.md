@@ -4,6 +4,13 @@
 
 BatteryHub’s version history starts at 1.0.0. Earlier local builds are documented below. Each public release offers its matching installer and source archive.
 
+## v1.2.1 · December 20, 2026
+
+- Reliability: a repeated BLE read no longer subtracts from the clock directly (safe right after Windows boots); a short HID reply from the Razer BlackShark V2 Pro (PS) is skipped without ending the search for the right answer; after an Explorer restart BatteryHub releases its own notification-area icons and restores them through the existing paths.
+- New devices: WLmouse Beast X 4K (receiver 36A7:A887 and cable 36A7:A888 share the existing A887 key; level and charging flag checked by the fix's author upstream) and Thunderobot ML903 NearLink (369B:0024, level only; no charging flag is claimed, so Quick sleep is never started). The ML903 support is ported from upstream's Rust driver without hardware verification.
+- After a missed Thunderobot reply, the widget keeps the last level and measurement time while the receiver is plugged in, up to 30 minutes. WLmouse tries the legacy HID feature report if the new battery channel does not answer.
+- Time left: newer discharge sessions weigh more (half as much a week after they ended); an early estimate now needs a 2-percentage-point change over half an hour. The history format and charts are unchanged.
+
 ## v1.2.0 · December 18, 2026
 
 - Logitech devices over Bluetooth no longer appear twice when a HID++ read misses an answer: Windows' level is shown under the device's existing key, keeping history and rules. Two physical devices with the same name stay separate (by their Windows container id).

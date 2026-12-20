@@ -189,6 +189,7 @@ Dock battery: {dock} = Akku in der Station: {dock}
 Logitech receiver = Logitech-Empfänger
 Razer receiver = Razer-Empfänger
 Corsair receiver = Corsair-Empfänger
+NearLink receiver = NearLink-Empfänger
 USB base station = USB-Basisstation
 UWB base station = UWB-Basisstation
 Wireless adapter = Funkadapter

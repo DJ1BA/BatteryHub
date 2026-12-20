@@ -189,6 +189,7 @@ Dock battery: {dock} = ドックのバッテリー: {dock}
 Logitech receiver = Logitech レシーバー
 Razer receiver = Razer レシーバー
 Corsair receiver = Corsair レシーバー
+NearLink receiver = NearLink レシーバー
 USB base station = USB ベースステーション
 UWB base station = UWB ベースステーション
 Wireless adapter = ワイヤレスアダプター

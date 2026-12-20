@@ -189,6 +189,7 @@ Dock battery: {dock} = Baterai di dok: {dock}
 Logitech receiver = Penerima Logitech
 Razer receiver = Penerima Razer
 Corsair receiver = Penerima Corsair
+NearLink receiver = Penerima NearLink
 USB base station = Stasiun dasar USB
 UWB base station = Stasiun dasar UWB
 Wireless adapter = Adaptor nirkabel

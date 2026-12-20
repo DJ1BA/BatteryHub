@@ -189,6 +189,7 @@ Dock battery: {dock} = 底座电池：{dock}
 Logitech receiver = Logitech 接收器
 Razer receiver = Razer 接收器
 Corsair receiver = Corsair 接收器
+NearLink receiver = NearLink 接收器
 USB base station = USB 底座
 UWB base station = UWB 底座
 Wireless adapter = 无线适配器

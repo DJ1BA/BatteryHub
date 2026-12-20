@@ -189,6 +189,7 @@ Dock battery: {dock} = 독 배터리: {dock}
 Logitech receiver = Logitech 수신기
 Razer receiver = Razer 수신기
 Corsair receiver = Corsair 수신기
+NearLink receiver = NearLink 수신기
 USB base station = USB 베이스 스테이션
 UWB base station = UWB 베이스 스테이션
 Wireless adapter = 무선 어댑터

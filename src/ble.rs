@@ -224,6 +224,13 @@ pub(crate) fn wait<T: windows::core::RuntimeType + 'static>(op: windows_future::
 const GATT_RETRY_SECS: u64 = 15 * 60;
 const GATT_RETRY_KNOWN_SECS: u64 = 60;
 
+/// A failure time backdated by `offset_secs`, so the shared retry window ends that much sooner.
+/// None while the clock is younger than the offset (right after boot): a plain subtraction
+/// panics there, and the phone is simply asked again at the next read.
+fn retry_backdate(now: Instant, offset_secs: u64) -> Option<Instant> {
+    now.checked_sub(std::time::Duration::from_secs(offset_secs))
+}
+
 fn gatt_failed() -> &'static Mutex<HashMap<u64, Instant>> {
     static M: OnceLock<Mutex<HashMap<u64, Instant>>> = OnceLock::new();
     M.get_or_init(Default::default)
@@ -353,8 +360,9 @@ pub fn read_gatt_battery(addr: u64) -> Option<u8> {
         // Linked before: dropped, opened again at the next read (after a short pause).
         m.remove(&addr);
         drop(m);
-        if let Ok(mut f) = gatt_failed().lock() {
-            let back = Instant::now() - std::time::Duration::from_secs(GATT_RETRY_SECS - GATT_RETRY_KNOWN_SECS);
+        if let Ok(mut f) = gatt_failed().lock()
+            && let Some(back) = retry_backdate(Instant::now(), GATT_RETRY_SECS - GATT_RETRY_KNOWN_SECS)
+        {
             insert_bounded(&mut f, addr, back, |t| *t, GATT_RETRY_SECS, 64);
         }
     } else if let Ok(mut f) = gatt_failed().lock() {
@@ -417,5 +425,21 @@ mod tests {
         let mut m: HashMap<u64, Instant> = HashMap::from([(1, old), (2, old)]);
         insert_bounded(&mut m, 3, Instant::now(), |v| *v, KEEP_SECS, MAX_ADDRESSES);
         assert_eq!(m.keys().copied().collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn known_phone_backdate_is_safe_on_a_young_clock() {
+        let now = Instant::now();
+        assert_eq!(retry_backdate(now, 0), Some(now));
+        // Right after boot the clock is younger than the offset: no backdate instead of a panic.
+        assert_eq!(retry_backdate(now, u64::MAX), None);
+        if let Some(back) = retry_backdate(now, GATT_RETRY_SECS - GATT_RETRY_KNOWN_SECS) {
+            // The shared window still holds the phone back, but only for the known-phone minute.
+            let elapsed = back.elapsed().as_secs();
+            assert!((GATT_RETRY_SECS - GATT_RETRY_KNOWN_SECS..GATT_RETRY_SECS).contains(&elapsed));
+            let mut m: HashMap<u64, Instant> = HashMap::new();
+            insert_bounded(&mut m, 1, back, |t| *t, GATT_RETRY_SECS, 64);
+            assert!(m.get(&1).is_some_and(|at| at.elapsed().as_secs() < GATT_RETRY_SECS));
+        }
     }
 }

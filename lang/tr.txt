@@ -189,6 +189,7 @@ Dock battery: {dock} = Yuvadaki pil: {dock}
 Logitech receiver = Logitech alıcı
 Razer receiver = Razer alıcı
 Corsair receiver = Corsair alıcı
+NearLink receiver = NearLink alıcı
 USB base station = USB baz istasyonu
 UWB base station = UWB baz istasyonu
 Wireless adapter = Kablosuz adaptör

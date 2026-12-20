@@ -3546,6 +3546,22 @@ impl App {
         }
     }
 
+    /// Explorer restarted: the new taskbar shows none of our icons. Destroy the HICONs we own
+    /// (the per-device tray icons and the empty-strip app icon) instead of leaking them; the
+    /// existing sync paths recreate what is needed afterwards.
+    fn release_owned_tray_icons(&mut self) {
+        for (_, (_, icon)) in std::mem::take(&mut self.tray) {
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+        }
+        if let Some(icon) = self.app_icon.take() {
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+        }
+    }
+
     /// Keeps the strip just left of the notification area (checked every second, like the original).
     fn place(&mut self) {
         // The strip owns the open menu; hiding, popping or moving it now dismisses the menu and
@@ -5051,17 +5067,28 @@ impl App {
         self.skip_refresh_result = false;
         self.polling = false;
         self.canonicalize(&mut fresh);
+        self.retain_missing_devices(&fresh, Some(ids), Instant::now(), batteryhub::device::hid_present);
+        for id in ids {
+            self.offline_hw.remove(id);
+        }
+        self.merge(fresh);
+        self.start_pending_poll();
+    }
+
+    /// Keep a silent device dimmed for its grace period while its receiver is still present.
+    /// A quick read only checks the receivers it polled. A full read checks every tracked device.
+    fn retain_missing_devices(&mut self, fresh: &[DeviceStatus], polled: Option<&[(u16, u16)]>, now: Instant, hid_present: impl Fn((u16, u16)) -> bool) {
         let keys: HashSet<String> = fresh.iter().map(|s| s.key.clone()).collect();
         self.devices.retain(|k, t| {
             if self.merged.contains_key(k) {
                 return false; // a joined connection is now part of its target (#644)
             }
-            let Some(hw) = t.status.hw else { return true };
-            if !ids.contains(&hw) || keys.contains(k) {
+            let hw = t.status.hw;
+            if keys.contains(k) || polled.is_some_and(|ids| hw.is_none_or(|hw| !ids.contains(&hw))) {
                 return true;
             }
-            let present = batteryhub::device::hid_present(hw);
-            match batteryhub::device::missing_device(Some(hw), present, t.status.grace_sec, t.seen.elapsed().as_secs(), MIN_GRACE_SEC) {
+            let age = now.saturating_duration_since(t.seen).as_secs();
+            match batteryhub::device::missing_device(hw, hw.is_some_and(&hid_present), t.status.grace_sec, age, MIN_GRACE_SEC) {
                 Missing::Remove => false,
                 Missing::Asleep => {
                     t.status.asleep = true;
@@ -5070,11 +5097,6 @@ impl App {
                 Missing::Keep => true,
             }
         });
-        for id in ids {
-            self.offline_hw.remove(id);
-        }
-        self.merge(fresh);
-        self.start_pending_poll();
     }
 
     /// Adds / updates the devices of a read; devices reporting "off" are removed and their
@@ -5604,30 +5626,7 @@ impl App {
             self.devices.clear();
             self.order.clear();
         }
-        let keys: HashSet<String> = fresh.iter().map(|s| s.key.clone()).collect();
-        // A device missing from this read:
-        //  * read through a receiver / cable that is gone (unplugged): removed at once;
-        //  * read through hardware that is still there: the device itself sleeps or missed one
-        //    answer - keep the last value (dimmed while it sleeps) for its grace period;
-        //  * Bluetooth / BLE / XInput devices are only reported while connected, so missing
-        //    means disconnected: removed at once.
-        self.devices.retain(|k, t| {
-            if self.merged.contains_key(k) {
-                return false; // a joined connection is now part of its target (#644)
-            }
-            if keys.contains(k) {
-                return true;
-            }
-            let present = t.status.hw.is_some_and(batteryhub::device::hid_present);
-            match batteryhub::device::missing_device(t.status.hw, present, t.status.grace_sec, t.seen.elapsed().as_secs(), MIN_GRACE_SEC) {
-                Missing::Remove => false,
-                Missing::Asleep => {
-                    t.status.asleep = true;
-                    true
-                }
-                Missing::Keep => true,
-            }
-        });
+        self.retain_missing_devices(&fresh, None, Instant::now(), batteryhub::device::hid_present);
         self.offline_hw.clear();
         self.merge(fresh);
         let live: HashSet<String> = self.devices.keys().cloned().collect();
@@ -8191,16 +8190,18 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if tc != 0 && msg == tc {
                     // Explorer restarted. The 1 s timer may already have put a new strip on the new
                     // taskbar, so the strip is not thrown away blindly (that left a second, orphaned
-                    // strip behind): tick() keeps a live one and recreates a dead one. Fallback
-                    // icons have to be added again.
+                    // strip behind): tick() keeps a live one and recreates a dead one. Our tray
+                    // HICONs belong to the old taskbar: release them, then add the fallback icons
+                    // and the empty-strip app icon again through the existing sync paths.
                     with_app(|a| {
                         a.last_place = Default::default();
                         a.painted_for = Default::default();
-                        a.tray.clear();
+                        a.release_owned_tray_icons();
                         a.tick();
                         if a.fallback {
                             a.sync_tray();
                         }
+                        a.sync_app_icon();
                     });
                     return LRESULT(0);
                 }
@@ -8679,6 +8680,78 @@ mod tests {
         app.rooms.borrow_mut().insert(42, false);
         app.forget_room(HWND(42 as *mut _));
         assert!(app.rooms.borrow().is_empty());
+    }
+
+    #[test]
+    fn silent_thunderobot_keeps_the_last_reading_until_expiry_or_unplug() {
+        use batteryhub::device::PollContext;
+        use batteryhub::drivers::ml903_nearlink;
+
+        let hw = (0x369B, 0x0024);
+        let key = "thunderobot:ml903:nearlink";
+        let mut poll = PollContext {
+            colls: vec![batteryhub::hid::HidColl {
+                vid: hw.0, pid: hw.1, usage_page: 0xFFA0, usage_id: 0x0002, input_len: 64, output_len: 64, ..Default::default()
+            }],
+            ..Default::default()
+        };
+        ml903_nearlink::poll(&mut poll);
+        assert!(poll.out.is_empty());
+
+        let read_at = batteryhub::history::now_secs().saturating_sub(60);
+        let seen = Instant::now();
+        for polled in [None, Some(std::slice::from_ref(&hw))] {
+            let tracked = || Tracked {
+                status: DeviceStatus {
+                    key: key.into(), percent: 73, hw: Some(hw), grace_sec: 1800, measured_at: Some(read_at), ..Default::default()
+                },
+                seen,
+                reported: "Thunderobot ML903".into(),
+            };
+            let mut app = App::default();
+            app.order.push(key.into());
+            app.devices.insert(key.into(), tracked());
+            app.retain_missing_devices(&poll.out, polled, seen + std::time::Duration::from_secs(60), |receiver| receiver == hw);
+            let visible = app.visible();
+            assert_eq!(visible.len(), 1);
+            assert!(visible[0].asleep);
+            assert_eq!(visible[0].percent, 73);
+            assert_eq!(visible[0].measured_at, Some(read_at));
+            assert_eq!(app.devices[key].seen, seen);
+
+            app.retain_missing_devices(&poll.out, polled, seen + std::time::Duration::from_secs(1800), |_| true);
+            assert!(app.visible().is_empty());
+
+            app.devices.insert(key.into(), tracked());
+            app.retain_missing_devices(&poll.out, polled, seen, |_| false);
+            assert!(app.visible().is_empty());
+        }
+    }
+
+    #[test]
+    fn explorer_restart_releases_our_own_tray_icons() {
+        use windows::Win32::UI::WindowsAndMessaging::CreateIcon;
+        // 16x16 monochrome masks: 2 bytes per row, 16 rows.
+        let mask = [0u8; 32];
+        let (tray_icon, app_icon) = unsafe {
+            (
+                CreateIcon(None, 16, 16, 1, 1, mask.as_ptr(), mask.as_ptr()).unwrap(),
+                CreateIcon(None, 16, 16, 1, 1, mask.as_ptr(), mask.as_ptr()).unwrap(),
+            )
+        };
+        let mut app = App {
+            tray: BTreeMap::from([("mouse:1".to_string(), (1, tray_icon))]),
+            app_icon: Some(app_icon),
+            ..App::default()
+        };
+        app.release_owned_tray_icons();
+        assert!(app.tray.is_empty());
+        assert!(app.app_icon.is_none());
+        unsafe {
+            // Both handles were destroyed: a second DestroyIcon fails on each.
+            assert!(DestroyIcon(tray_icon).is_err());
+            assert!(DestroyIcon(app_icon).is_err());
+        }
     }
 
     #[test]

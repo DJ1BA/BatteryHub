@@ -836,11 +836,11 @@ mod tests {
         cleanup(&ed);
     }
 
-    /// End-to-end 1.1.14 -> 1.2.0 on a test profile: presets, the v4 rule, the quick-sleep rule,
+    /// End-to-end 1.1.14 -> 1.2.1 on a test profile: presets, the v4 rule, the quick-sleep rule,
     /// thresholds, widget and DSX settings, history and autostart survive. The real installation
     /// is never touched.
     #[test]
-    fn upgrade_1_1_14_to_1_2_0_keeps_settings() {
+    fn upgrade_1_1_14_to_1_2_1_keeps_settings() {
         let ed = Edition {
             name: "BatteryHub Upgrade Test 120",
             short: "UpgradeTest120",
@@ -870,7 +870,7 @@ mod tests {
         batteryhub::history::write_atomic(&data.join("History.bin"), history).unwrap();
         let st = read_state(&ed);
         assert_eq!(plan(&st), Plan::Update("1.1.14".into()));
-        install(&ed, &b"MZ 1.2.0 build".repeat(500), &log, &st, &c, &none).unwrap();
+        install(&ed, &b"MZ 1.2.1 build".repeat(500), &log, &st, &c, &none).unwrap();
         let st = read_state(&ed);
         assert_eq!(st.version.as_deref(), Some(inst::VERSION));
         assert!(st.autostart, "autostart kept");

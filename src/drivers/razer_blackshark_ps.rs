@@ -175,12 +175,22 @@ impl Session {
         if !accepted {
             return None;
         }
+        self.wait_reply(typ, expect, custom_id, timeout_ms, |ms| d.read(ms))
+    }
+
+    /// Waits for the reply to `expect`, noting customer indications heard meanwhile. A report
+    /// shorter than the two-byte header carries no length to trust: it is skipped without
+    /// ending the search, so the right reply can still arrive before the deadline.
+    fn wait_reply(&mut self, typ: u8, expect: u8, custom_id: Option<u8>, timeout_ms: u32, mut read: impl FnMut(u32) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
         let end = Deadline::in_ms(timeout_ms as u64);
         loop {
             if end.passed() {
                 return None;
             }
-            let r = d.read(end.left_ms())?;
+            let r = read(end.left_ms())?;
+            if r.len() < 2 {
+                continue;
+            }
             let n = r.len().min(2 + r[1] as usize);
             let r = &r[..n];
             if r.len() > 14 && r[0] == REPORT_ID && r[2] == 0x50 && r[3] == 0x49 && r[4] == 0x01 && r[12] == typ && r[13] == expect {
@@ -498,5 +508,62 @@ mod tests {
         assert_eq!(voltage_percent(5000), 100);
         assert_eq!(voltage_percent(3982), 80);
         assert!(voltage_percent(3809) >= 49 && voltage_percent(3809) <= 51);
+    }
+
+    fn link_reply(expect: u8) -> Vec<u8> {
+        let mut r = vec![0u8; 16];
+        r[..5].copy_from_slice(&[REPORT_ID, 14, 0x50, 0x49, 0x01]);
+        r[12] = TYPE_LINK;
+        r[13] = expect;
+        r[14] = 0;
+        r[15] = LINK_HEADSET;
+        r
+    }
+
+    #[test]
+    fn short_reports_do_not_end_the_reply_search() {
+        let mut s = Session::new();
+        let expect = 0x81;
+        let reply = link_reply(expect);
+        // A one-byte report, an empty one, a two-byte header declaring a long payload, then the
+        // reply: none of the short ones may panic or end the search.
+        let frames = [vec![REPORT_ID], Vec::new(), vec![REPORT_ID, 0xFF], reply.clone()];
+        let mut i = 0;
+        let got = s.wait_reply(TYPE_LINK, expect, None, 1000, |_| {
+            let f = frames.get(i).cloned();
+            i += 1;
+            f
+        });
+        assert_eq!(got.as_deref(), Some(&reply[14..]));
+    }
+
+    #[test]
+    fn indications_are_noted_while_short_reports_are_skipped() {
+        let mut s = Session::new();
+        let expect = 0x82;
+        let mut note = vec![0u8; 16];
+        note[..5].copy_from_slice(&[REPORT_ID, 14, 0x50, 0x49, FRAME_CUSTOM]);
+        note[10] = 0x04;
+        note[12] = IND_BATTERY;
+        note[13] = 2; // notification
+        note[14] = 0x01;
+        note[15] = 87;
+        let reply = link_reply(expect);
+        let frames = [vec![REPORT_ID], note, reply.clone()];
+        let mut i = 0;
+        let got = s.wait_reply(TYPE_LINK, expect, None, 1000, |_| {
+            let f = frames.get(i).cloned();
+            i += 1;
+            f
+        });
+        assert_eq!(got.as_deref(), Some(&reply[14..]));
+        assert_eq!(s.reported.percent, Some(87));
+    }
+
+    #[test]
+    fn only_short_reports_end_at_the_deadline() {
+        let mut s = Session::new();
+        let got = s.wait_reply(TYPE_LINK, 0x83, None, 30, |_| Some(vec![REPORT_ID]));
+        assert_eq!(got, None);
     }
 }

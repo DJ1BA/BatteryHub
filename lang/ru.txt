@@ -189,6 +189,7 @@ Dock battery: {dock} = Батарея в док-станции: {dock}
 Logitech receiver = Приёмник Logitech
 Razer receiver = Приёмник Razer
 Corsair receiver = Приёмник Corsair
+NearLink receiver = Приёмник NearLink
 USB base station = Базовая станция USB
 UWB base station = Базовая станция UWB
 Wireless adapter = Беспроводной адаптер

@@ -27,6 +27,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Sony DualSense | Bluetooth via DSX, with the physical interface hidden | Два разных процента сверены с DSX; виртуальный дубликат исключён / Two battery levels matched DSX and the virtual duplicate was suppressed |
 | Hitscan Hyperlight X | 8K receiver `3770:0300` | Заряд подтверждён в исходном проекте / Battery reading reported by an upstream contributor |
 | SteelSeries Arctis Nova Pro Omni; Corsair Scimitar Elite SE | For the latter, Slipstream `1B1C:2B00` | Поддержка заряда проверялась участником исходного проекта / Battery support was checked by an upstream contributor |
+| WLmouse Beast X 4K (Gen.1) | Приёмник `36A7:A887` и кабель `36A7:A888` | Уровень 95–97 % и переключение признака зарядки с кабелем проверены автором исправления в исходном проекте (ferloom 17b1f95); в этой ветке перенос без аппаратной проверки / Level 95–97 % and the charging flag toggling with the cable checked by the fix's author upstream (ferloom 17b1f95); ported here without a hardware check |
 
 Источники сведений / Evidence. [Драйверы 1.1.7 / Tagged drivers](https://github.com/DJ1BA/BatteryHub/tree/v1.1.7/src/drivers) · [Таблица исходного проекта / Upstream device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor#supported-devices)
 
@@ -49,6 +50,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 | GameSir G7 Pro 8K receiver `3537:10B8` | Тот же отчёт 12, что у 10C5/10C6 (6fb2572); ревизия не тестировалась / The same report 12 as 10C5/10C6 (6fb2572); the revision is untested |
 | Logitech C534 receiver `046D:C534` | Повторный wake-ping после таймаута (cb1eb8d, #4116): проверить пробуждение клавиатуры / The wake retry after a timeout (cb1eb8d, #4116): verify a sleeping keyboard wakes |
 | Logitech HID++ device over Bluetooth | Дедупликация по контейнеру Windows (ferloom #1047): одно устройство — одна запись при пропущенном чтении; два одноимённых устройства раздельны / Container-based dedup (ferloom #1047): one device keeps one entry on a missed read; two same-named devices stay apart |
+| Thunderobot ML903 NearLink `369B:0024` | Процент подтверждён на реальном устройстве в исходном C++-проекте (krisgfx9 f12bb47, Axthyr; ключ и имя сохранены в d3bf472). Rust-порт ferloom d5e2867 перенесён без аппаратной проверки в этой ветке; признак зарядки не заявлен и не запускает быстрый сон / Percentage confirmed on real hardware in the original C++ project (krisgfx9 f12bb47, Axthyr; key and name kept in d3bf472). The ferloom d5e2867 Rust port is carried without a hardware check in this edition; no charging flag is claimed, so quick sleep is never started |
 
 ## Драйверы | Drivers
 
@@ -69,7 +71,7 @@ Match the model, revision, firmware, and connection. To report a result, include
 | Мыши / Mice | MCHOSE K7, K7 V2 Ultra+, L7, M7, A7 and G3 V2; AULA X9 Ultra, V9 and V9 Max+; AJAZZ AJ139 V2 MC, AJ159P, AJ159 APEX and AJ179-family receivers; AM Infinity 8K |
 | Мыши / Mice | Pulsar, Kysona, LAMZU, VGN, Red Square, Ardor, Scyrox V6 and V8, Gravastar Mercury X, IO Aurora, Dark Project ME5 Pro and Force One Phantom PRO on supported CompX receivers |
 | Мыши / Mice | Attack Shark, Delux and Inphic on supported Xenta receivers; Attack Shark R3, EWEADN GS01, AJAZZ and Akko Air 01 on supported Rongyuan receivers; EWEADN X23 Pro |
-| Мыши / Mice | Smailwolf RS6, VGN Dragonfly 3 Pro, Darmoshark M3, M3S and M3 PRO, WLMOUSE Beast X family, Ninjutso Sora V2, supported DriverCore receivers |
+| Мыши / Mice | Smailwolf RS6, VGN Dragonfly 3 Pro, Darmoshark M3, M3S and M3 PRO, WLMOUSE Beast X family (incl. Beast X 4K Gen.1 on `36A7:A887` / `36A7:A888`), Thunderobot ML903 NearLink `369B:0024`, Ninjutso Sora V2, supported DriverCore receivers |
 | Мыши / Mice | Endgame Gear OP1w / XM2w 4k, G-Wolves HTS / HTX / HSK / Fenrir, Hitscan Hyperlight X / Hyperlight N / Hyperlight, ZOWIE DW / U2, NZXT Lift Elite, FNATIC BOLT |
 | Мыши / Mice | Redragon M913 / M915RGB-WL and supported SinoWealth receivers; DAREU EM901X, Fantech Helios Go XD5 and Raigor III, Niceboy MW400, Empire Gaming RF908, Machenike L7 Mix, IPI PIAO, Incott 8K and RAWM Leviathan V4 |
 | Клавиатуры / Keyboards | Supported Logitech, Razer, ASUS ROG OMNI and Keychron receivers; AULA F75 / F87 Pro / F87 Pro V2C / F99 / F99 Pro / F108 Pro, AJAZZ AK820 MAX / AK35I Pro V3 / AK980 V2, DAREU EK75 Pro, MCHOSE G75 V2 / G87 V2 / K99 V3 |
