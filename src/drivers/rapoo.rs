@@ -52,6 +52,11 @@ const STATUS_SHORT_LEN: usize = 13;
 const STATUS_LISTEN_MS: u64 = 11_000;
 const STATUS_QUICK_MS: u64 = 1_500;
 const VT3_MOUSE_PID: u16 = 0x4617;
+/// VT3S Max on its 2.4 GHz receiver (ferloom 64b34d0, capture #1288): the same 19-byte report 07,
+/// state 0 on battery, the mouse pid 4621 in bytes 13..14. Only this receiver is added; the separate
+/// USB cable 4621 is not a confirmed connection here.
+const VT3S_MAX: u16 = 0x1421;
+const VT3S_MAX_MOUSE_PID: u16 = 0x4621;
 
 /// One blocking read of the MT760 listener. A report arrives every ~3 s while the mouse is used.
 const MT760_READ_MS: u32 = 2000;
@@ -71,12 +76,16 @@ pub fn decode(r: &[u8]) -> Option<i32> {
 
 /// `(percent, charging)` from a VT3 Max Gen2 status report.
 pub fn decode_status(r: &[u8]) -> Option<(i32, bool)> {
+    decode_status_pid(r, VT3_MOUSE_PID)
+}
+
+/// As `decode_status`, for the mouse pid carried in bytes 13..14 of the 19-byte report 07. The
+/// receiver id alone is shared by other Rapoo firmware, so the pid in the frame names the mouse.
+fn decode_status_pid(r: &[u8], mouse_pid: u16) -> Option<(i32, bool)> {
     if r.len() != STATUS_LEN || r[0] != STATUS_ID || !matches!(r[7], 0..=2) || r[8] > 100 {
         return None;
     }
-    // The receiver id alone is shared by other Rapoo firmware; the pid in the frame identifies
-    // the mouse behind it (the capture has 17 46 = 0x4617).
-    (u16::from_le_bytes([r[13], r[14]]) == VT3_MOUSE_PID).then_some((r[8] as i32, r[7] == 2))
+    (u16::from_le_bytes([r[13], r[14]]) == mouse_pid).then_some((r[8] as i32, r[7] == 2))
 }
 
 /// `(percent, charging)` from the 1214 receiver's 13-byte report 07: the same state/percent bytes
@@ -151,6 +160,28 @@ fn poll_all(ctx: &mut PollContext, quick: bool) {
                 },
                 VID,
                 VT3,
+            );
+        }
+    }
+    if !ctx.is_claimed(VID, VT3S_MAX) {
+        let colls = ctx.find(VID, VT3S_MAX, |c| c.page() == 0xFF00 && c.usage() == 0x0002 && c.in_len() as usize == STATUS_LEN);
+        if let Some((level, charging)) = colls.iter().find_map(|c| listen(c, window, |r| decode_status_pid(r, VT3S_MAX_MOUSE_PID))) {
+            ctx.add(
+                DeviceStatus {
+                    key: format!("rapoo:{}", hex4(VT3S_MAX).to_lowercase()),
+                    name: "Rapoo VT3S Max".into(),
+                    hardware_model: Some("Rapoo VT3S Max"),
+                    kind: DeviceKind::Mouse,
+                    via: "2.4 GHz receiver".into(),
+                    hw: Some((VID, VT3S_MAX)),
+                    grace_sec: 1800,
+                    percent: level,
+                    charging,
+                    charge_reported: true,
+                    ..Default::default()
+                },
+                VID,
+                VT3S_MAX,
             );
         }
     }
@@ -465,6 +496,26 @@ mod tests {
         r[14] = 0x00; // not the mouse we know
         assert_eq!(decode_status(&r), None);
         assert_eq!(decode_status(&status(50, 0)[..18]), None); // short read
+    }
+
+    #[test]
+    fn vt3s_max_captured_frame() {
+        // ferloom 64b34d0 (#1288): a VT3S Max on 24AE:1421, captured live at 35 %, state 0 on battery.
+        let captured = [0x07u8, 0x20, 0x05, 0xA0, 0x0F, 0xA0, 0x0F, 0x00, 0x23, 0x00, 0x03, 0x01, 0x02, 0x21, 0x46, 0x10, 0x02, 0x02, 0xB9];
+        assert_eq!(u16::from_le_bytes([captured[13], captured[14]]), 0x4621);
+        assert_eq!(decode_status_pid(&captured, VT3S_MAX_MOUSE_PID), Some((35, false)));
+        // State 0 is on battery; state 2 is charging, and the percent byte stays authoritative.
+        let mut charging = captured;
+        charging[7] = 2;
+        assert_eq!(decode_status_pid(&charging, VT3S_MAX_MOUSE_PID), Some((35, true)));
+        // The VT3 Max Gen2's pid (4617) is a different mouse: it does not decode as the VT3S Max.
+        assert_eq!(decode_status_pid(&captured, VT3_MOUSE_PID), None);
+        assert_eq!(decode_status(&captured), None);
+        // Out of range and short frames are rejected.
+        let mut bad = captured;
+        bad[8] = 101;
+        assert_eq!(decode_status_pid(&bad, VT3S_MAX_MOUSE_PID), None);
+        assert_eq!(decode_status_pid(&captured[..18], VT3S_MAX_MOUSE_PID), None);
     }
 
     fn short_status(level: u8, charge: u8) -> [u8; STATUS_SHORT_LEN] {
