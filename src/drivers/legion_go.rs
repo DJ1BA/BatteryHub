@@ -95,7 +95,7 @@ fn status(pid: u16, ck: u32, side: &str, level: i32, state: u8) -> DeviceStatus 
         // Not proven active charging (especially docked 04), and not hardware-verified here: the
         // charging rule must not fire from this driver. See the module note.
         charge_reported: false,
-        via: if charging { "USB cable, charging" } else { "USB cable" }.to_string(),
+        via: "USB cable".to_string(),
         hw: Some((VID, pid)),
         // The controller keeps being enumerated when it sleeps, so do not leave a stale entry behind.
         grace_sec: 300,
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(Charge::from_reading(&a_right), Charge::Unknown);
         assert_eq!(Charge::from_reading(&a_left), Charge::Unknown);
         assert_eq!(a_left.via, "USB cable");
-        assert_eq!(a_right.via, "USB cable, charging");
+        assert_eq!(a_right.via, "USB cable");
     }
 
     #[test]

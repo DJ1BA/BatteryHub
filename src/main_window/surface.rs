@@ -586,6 +586,8 @@ fn settings(p: &mut Page<'_>) {
             p.selector(IDC_INTERVAL, tr("Refresh charge every"));
             p.toggle(IDC_REFRESH_ON_CHANGE, tr("Refresh when a device connects or disconnects"));
             p.toggle(IDC_DSX, tr("Read DualSense charge via DSX (UDP)"));
+            p.toggle(IDC_QUIET, tr("Prevent battery checks from delaying sleep"));
+            p.note(tr("While the PC is idle, pauses only battery checks known to count as user input."));
         });
         p.card(None, |p| {
             p.disclosure(IDC_ADVANCED, tr("Advanced"), p.state.advanced_open);

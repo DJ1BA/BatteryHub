@@ -24,6 +24,7 @@ pub mod install;
 pub mod listen;
 pub mod main_window;
 pub mod ps_id;
+pub mod quiet;
 pub mod refresh_policy;
 pub mod releases;
 pub mod rename;

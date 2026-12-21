@@ -590,3 +590,5 @@ Select one or more devices. = Select one or more devices.
 Charging status unavailable = Charging status unavailable
 DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again.
 DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status.
+Prevent battery checks from delaying sleep = Prevent battery checks from delaying sleep
+While the PC is idle, pauses only battery checks known to count as user input. = While the PC is idle, pauses only battery checks known to count as user input.

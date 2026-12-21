@@ -367,6 +367,38 @@ struct HidCache {
 /// through the normal chain.
 const NEVER_TOUCH: [(u16, u16); 1] = [(0x046D, 0x0ACB)];
 
+/// Drivers that ask a device on a collection Windows counts as input: every answer resets the idle
+/// timer, so a read every ten seconds keeps the display on and the PC awake (ferloom aaafc2d9,
+/// #1244). A driver whose device answers that way is listed here (see `crate::quiet`). Only the
+/// protocols confirmed to reset the idle timer are listed - never a general idle-stop of all reads.
+pub fn answers_as_input(vid: u16, pid: u16) -> bool {
+    (vid, pid) == (drivers::moondrop::VID, drivers::moondrop::PID)
+}
+
+/// Set while the PC is unattended and the opt-in quiet setting is on: see `quiet::InputWatch`.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_quiet() -> bool {
+    QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The opt-in setting (Settings -> Application -> Charge, "Prevent battery checks from delaying
+/// sleep"), off by default. While it is off nothing about the polling changes.
+pub fn quiet_polling_enabled() -> bool {
+    crate::util::reg_get_dword(crate::install::TASKBAR.settings_key, "QuietPolling").unwrap_or(0) != 0
+}
+
+/// Whether this product may be asked now: a device that answers with an input report is left alone
+/// while nobody is at the PC, or its answers would keep it awake. Every other device keeps its
+/// normal cadence.
+fn asking((vid, pid): (u16, u16)) -> bool {
+    !is_quiet() || !answers_as_input(vid, pid)
+}
+
 /// Drivers that can read a requested product without a HID collection in this context.
 fn driver_reads_directly(ids: &[(u16, u16)]) -> bool {
     ids.iter().any(|id| NEVER_TOUCH.contains(id) || drivers::atk_serial::supports_hardware(*id))
@@ -411,7 +443,7 @@ pub fn is_ignored(vid: u16, pid: u16) -> bool {
 /// behind a plugged-in receiver was switched on or woke up, which Windows does not report.
 /// Bluetooth, BLE and XInput are not touched.
 pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
-    let colls: Vec<HidColl> = hid_collections(false).into_iter().filter(|c| ids.contains(&(c.vid, c.pid)) && !NEVER_TOUCH.contains(&(c.vid, c.pid))).collect();
+    let colls: Vec<HidColl> = hid_collections(false).into_iter().filter(|c| ids.contains(&(c.vid, c.pid)) && !NEVER_TOUCH.contains(&(c.vid, c.pid)) && asking((c.vid, c.pid))).collect();
     // Direct readers can use their own cached collections or USB serial nodes.
     if colls.is_empty() && !driver_reads_directly(ids) {
         return Vec::new();
@@ -478,6 +510,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::ninjutso::poll(&mut ctx);
     drivers::jabra::poll(&mut ctx);
     drivers::jbl_quantum800::poll(&mut ctx);
+    drivers::moondrop::poll(&mut ctx);
     drivers::zowie::poll(&mut ctx);
     drivers::nzxt::poll(&mut ctx);
     drivers::keychron::poll(&mut ctx);
@@ -605,7 +638,7 @@ fn in_mta(f: impl FnOnce() -> Vec<DeviceStatus>) -> Vec<DeviceStatus> {
 }
 
 fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
-    let colls: Vec<HidColl> = colls.into_iter().filter(|c| !NEVER_TOUCH.contains(&(c.vid, c.pid))).collect();
+    let colls: Vec<HidColl> = colls.into_iter().filter(|c| !NEVER_TOUCH.contains(&(c.vid, c.pid)) && asking((c.vid, c.pid))).collect();
     let mut ctx = PollContext { colls, fresh_power, ..Default::default() };
     let ignored = ignored_devices();
     if !ignored.is_empty() {
@@ -672,6 +705,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::ninjutso::poll(&mut ctx);
     drivers::jabra::poll(&mut ctx);
     drivers::jbl_quantum800::poll(&mut ctx);
+    drivers::moondrop::poll(&mut ctx);
     drivers::zowie::poll(&mut ctx);
     drivers::nzxt::poll(&mut ctx);
     drivers::keychron::poll(&mut ctx);
@@ -805,5 +839,23 @@ mod missing_tests {
         assert_eq!(hub.source_text().as_deref(), Some("source: ATK HUB"));
         let own = DeviceStatus::default();
         assert_eq!(own.source_text(), None);
+    }
+
+    #[test]
+    fn quiet_leaves_only_the_confirmed_input_devices_alone() {
+        // Only the MOONDROP GM01 Pro is confirmed to answer on a collection Windows counts as input.
+        assert!(answers_as_input(drivers::moondrop::VID, drivers::moondrop::PID));
+        assert!(!answers_as_input(0x054C, 0x0CE6)); // DualSense
+        assert!(!answers_as_input(0x046D, 0xC547)); // a Logitech receiver
+        // OFF (the default): every device may be asked, exactly as before.
+        set_quiet(false);
+        assert!(asking((drivers::moondrop::VID, drivers::moondrop::PID)));
+        assert!(asking((0x054C, 0x0CE6)));
+        // ON: only the input-answering device is left alone; every other keeps its normal cadence.
+        set_quiet(true);
+        assert!(!asking((drivers::moondrop::VID, drivers::moondrop::PID)));
+        assert!(asking((0x054C, 0x0CE6)));
+        assert!(asking((0x046D, 0xC547)));
+        set_quiet(false); // restore for the other tests
     }
 }

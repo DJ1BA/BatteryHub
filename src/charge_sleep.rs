@@ -1286,6 +1286,44 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_skip_keeps_the_last_charge_but_a_real_miss_still_counts() {
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: ["headset".into()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        let fresh = DeviceStatus { key: "headset".into(), percent: 60, charging: true, charge_reported: true, connected: true, ..Default::default() };
+        session.observe(&mut power, |_| Charge::from_reading(&fresh), Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // A quiet skip supplements the last confirmed state as cached: not a fresh answer, not a miss.
+        let skipped = DeviceStatus { charge_cached: true, measurement_held: false, ..fresh.clone() };
+        assert_eq!(Charge::from_reading(&skipped), Charge::Cached);
+        // Two full polls of quiet skips do NOT block the session (unlike two real misses).
+        session.observe(&mut power, |_| Charge::from_reading(&skipped), Poll::Full);
+        session.observe(&mut power, |_| Charge::from_reading(&skipped), Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert!(session.original.is_some());
+        // A real miss (Unknown) twice still blocks, preserving the 1.2.2 policy.
+        session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
+        session.observe(&mut power, |_| Charge::Unknown, Poll::Full);
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
+    fn a_quiet_skip_at_resume_restores_timers_not_from_cache() {
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: ["headset".into()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        let fresh = DeviceStatus { key: "headset".into(), percent: 60, charging: true, charge_reported: true, connected: true, ..Default::default() };
+        session.observe(&mut power, |_| Charge::from_reading(&fresh), Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // At wake, if the only source is still cached (no reliable fresh status), restore the timers
+        // rather than depend on the cache.
+        let skipped = DeviceStatus { charge_cached: true, measurement_held: false, ..fresh };
+        assert_eq!(Charge::from_reading(&skipped), Charge::Cached);
+        session.observe(&mut power, |_| Charge::from_reading(&skipped), Poll::AfterResume);
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
     fn usb_power_without_a_battery_reply_can_start_and_end_a_charging_session() {
         let mut power = TestPower::new(25 * 60, 25 * 60);
         let configured = Rule { sleep: 1, hibernate: None, ..rule() };

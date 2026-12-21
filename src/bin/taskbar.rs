@@ -567,6 +567,8 @@ struct App {
     /// Last time the history was written.
     history_saved: Option<Instant>,
     tip_for: Option<usize>,
+    /// Whether the only input Windows saw came from our own reads (ferloom aaafc2d9, #1244).
+    quiet: batteryhub::quiet::InputWatch,
     tracking: bool,
     taskbar_created: u32,
     /// (taskbar client height, DPI, light theme) the strip was last rendered for; a change (e.g.
@@ -4824,6 +4826,8 @@ impl App {
     /// the mouse has not moved since the right-click no MOUSEMOVE comes to do it: the widget then
     /// looks dead until the pointer is nudged.
     fn after_menu(&mut self) {
+        // The user is at the PC, whatever the idle timer said before (ferloom aaafc2d9, #1244).
+        self.wake_reads();
         let mut pt = POINT::default();
         if !unsafe { GetCursorPos(&mut pt) }.is_ok() {
             return;
@@ -4877,6 +4881,25 @@ impl App {
             charge_sleep::Poll::Full
         } else {
             charge_sleep::Poll::Quick
+        };
+        // A device left alone because its answers reset the idle timer keeps its last known charge
+        // state as a cached reading: a quiet skip is not a fresh answer, a confirmed removal, or a
+        // missed report, so it neither drives nor counts against the rule (ferloom aaafc2d9, #1244).
+        let augmented: Vec<DeviceStatus>;
+        let readings: &[DeviceStatus] = if batteryhub::device::is_quiet() {
+            let mut v = readings.to_vec();
+            for t in self.devices.values() {
+                let s = &t.status;
+                let Some(hw) = s.hw else { continue };
+                if !batteryhub::device::answers_as_input(hw.0, hw.1) || !s.connected || readings.iter().any(|r| r.key == s.key) {
+                    continue;
+                }
+                v.push(DeviceStatus { charge_cached: true, measurement_held: false, ..s.clone() });
+            }
+            augmented = v;
+            &augmented
+        } else {
+            readings
         };
         let merged = &self.merged;
         let ids = batteryhub::ps_id::load();
@@ -4973,6 +4996,9 @@ impl App {
         let rescan = !self.scanned || self.devchange || self.forget;
         self.scanned = true;
         dbg_log(&format!("poll started (device change: {}, rescan: {rescan}, interval: {} min)", self.devchange, refresh_minutes()));
+        if let Some((now, _)) = input_clock() {
+            self.quiet.read_started(now);
+        }
         if self.charge_resume {
             ui::run_async(self.main, WM_POLL_DONE, batteryhub::device::poll_devices_after_resume);
         } else {
@@ -4999,9 +5025,17 @@ impl App {
             return;
         }
         self.polling = true;
-        let ids: Vec<(u16, u16)> = ids.into_iter().collect();
+        let mut ids: Vec<(u16, u16)> = ids.into_iter().collect();
+        // Their answers reset Windows' idle timer: while nobody is at the PC, leave them alone or it
+        // never turns the display off or sleeps (ferloom aaafc2d9, #1244).
+        if batteryhub::device::is_quiet() {
+            ids.retain(|hw| !batteryhub::device::answers_as_input(hw.0, hw.1));
+        }
         dbg_log(&format!("quick read of {ids:04X?}{}", if airpods { " + AirPods" } else { "" }));
         let ids2 = ids.clone();
+        if let Some((now, _)) = input_clock() {
+            self.quiet.read_started(now);
+        }
         QUICK_IDS.with(|q| *q.borrow_mut() = ids);
         ui::run_async(self.main, WM_QUICK_DONE, move || {
             let mut out = if ids2.is_empty() { Vec::new() } else { batteryhub::device::poll_hardware(&ids2) };
@@ -5651,8 +5685,19 @@ impl App {
     }
 
     /// Menu refresh: `devices` = full rescan that drops devices that are gone right away;
+    /// Someone is at the PC: read again the devices left alone because their answers reset the
+    /// idle timer (ferloom aaafc2d9, #1244).
+    fn wake_reads(&mut self) {
+        if self.quiet.settled() {
+            dbg_log("the user is back: reading the devices that answer as input again");
+            self.quiet.resume();
+        }
+        batteryhub::device::set_quiet(false);
+    }
+
     /// otherwise only the battery levels are read again (devices keep their grace period).
     fn manual_refresh(&mut self, devices: bool) {
+        self.wake_reads();
         self.forget |= devices;
         self.manual = true;
         self.start_poll();
@@ -6220,6 +6265,15 @@ fn set_language(code: &str) {
         a.card_cache.clear();
         a.paint();
     });
+}
+
+/// `GetTickCount` and `GetLastInputInfo().dwTime`, both on the same millisecond clock
+/// (ferloom aaafc2d9, #1244).
+fn input_clock() -> Option<(u64, u64)> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then(|| (u64::from(unsafe { GetTickCount() }), u64::from(info.dwTime)))
 }
 
 fn refresh_minutes() -> u32 {
@@ -8020,7 +8074,21 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         a.start_poll_for(Wake::DeviceChange);
                     }
                     TIMER_CHARGE_RESUME => a.charge_resume_timeout(),
-                    TIMER_QUICK => a.start_quick(),
+                    TIMER_QUICK => {
+                        // Was the last idle reset our own read or the user? Decide before reading
+                        // again, so a PC whose only "input" is BatteryHub's may sleep (ferloom
+                        // aaafc2d9, #1244). The opt-in setting gates the whole feature; while it is
+                        // off the polling is exactly as before.
+                        if batteryhub::device::quiet_polling_enabled() {
+                            if let Some((_, last_input)) = input_clock() {
+                                let settled = a.quiet.settle(last_input);
+                                batteryhub::device::set_quiet(settled);
+                            }
+                        } else {
+                            batteryhub::device::set_quiet(false);
+                        }
+                        a.start_quick();
+                    }
                     TIMER_NOTIFY => a.end_notify(),
                     TIMER_AWAY => a.away_step(),
                     TIMER_SLIDE | TIMER_CHARGE | TIMER_RING_CHARGE | TIMER_BADGE => a.paint(),
@@ -8207,6 +8275,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC => {
                 with_app(|a| {
+                    // A wake is real activity: read the devices that answer as input again
+                    // (ferloom aaafc2d9, #1244).
+                    a.wake_reads();
                     if refresh_on_change() && (a.charge_suspended || a.refresh.current() != refresh_policy::Mode::Resume) {
                         let awake = if a.charge_suspended { std::mem::take(&mut a.awake_before_suspend) } else { a.awake_devices() };
                         a.disarm_poll_timer();

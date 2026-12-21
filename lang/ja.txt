@@ -589,3 +589,5 @@ Select one or more devices. = 機器を 1 台以上選択してください。
 Charging status unavailable = 充電状態を取得できません
 DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX は残量を表示しますが充電状態は表示しません。HidHide が物理コントローラーを BatteryHub から隠しています。充電状態を表示するには、HidHide のアプリ一覧で BatteryHub を許可してコントローラーを直接読み取れるようにし（DSX の設定は変わりません）、再度確認してください。
 DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX は残量を表示しますが充電状態は表示しません。充電状態を表示できるよう、BatteryHub が直接読み取れるようにコントローラーを接続してください。
+Prevent battery checks from delaying sleep = バッテリー確認によるスリープ遅延を防ぐ
+While the PC is idle, pauses only battery checks known to count as user input. = PCのアイドル中は、Windowsがユーザー入力とみなすバッテリー確認のみを一時停止します。

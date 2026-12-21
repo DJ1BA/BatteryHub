@@ -97,6 +97,7 @@ const IDC_LANG_FOLDER: i32 = 161;
 const IDC_VERSIONS: i32 = 162;
 const IDC_PLACEMENT: i32 = 163;
 const IDC_DSX: i32 = 164;
+const IDC_QUIET: i32 = 241;
 // Device order dialog.
 const IDC_ORD_LIST: i32 = 200;
 const IDC_ORD_UP: i32 = 201;
@@ -586,6 +587,7 @@ fn load_settings() {
     set_checked(IDC_REFRESH_ON_CHANGE, dword("RefreshOnDeviceChange").unwrap_or(1) != 0);
     set_checked(IDC_EXPERIMENTAL, dword("ShowExperimentalEq").unwrap_or(0) != 0);
     set_checked(IDC_DSX, dword("UseDsxStatus").is_none_or(|v| v != 0));
+    set_checked(IDC_QUIET, dword("QuietPolling").unwrap_or(0) != 0);
     set_checked(IDC_SHOW_EMPTY, dword("HideWhenEmpty").unwrap_or(0) == 0);
     set_checked(IDC_MIRROR, dword("MirrorWidgets").is_none_or(|v| v != 0));
     set_checked(IDC_LOCK_ORDER, dword("LockDeviceOrder").unwrap_or(0) != 0);
@@ -1045,6 +1047,11 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     IDC_REFRESH_ON_CHANGE => set_dword("RefreshOnDeviceChange", u32::from(checked(IDC_REFRESH_ON_CHANGE))),
                     IDC_EXPERIMENTAL => set_dword("ShowExperimentalEq", u32::from(checked(IDC_EXPERIMENTAL))),
                     IDC_DSX => set_dword("UseDsxStatus", u32::from(checked(IDC_DSX))),
+                    IDC_QUIET => {
+                        set_dword("QuietPolling", u32::from(checked(IDC_QUIET)));
+                        // Apply at once: stop leaving devices alone the moment the setting changes.
+                        crate::device::set_quiet(false);
+                    }
                     IDC_SHOW_EMPTY => set_dword("HideWhenEmpty", u32::from(!checked(IDC_SHOW_EMPTY))),
                     IDC_MIRROR => set_dword("MirrorWidgets", u32::from(checked(IDC_MIRROR))),
                     IDC_LOCK_ORDER => set_dword("LockDeviceOrder", u32::from(checked(IDC_LOCK_ORDER))),

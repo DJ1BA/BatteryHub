@@ -79,6 +79,7 @@ pub mod mchose_v9;
 pub mod mchose_v9pro2;
 pub mod mchose_x9;
 pub mod ml903_nearlink;
+pub mod moondrop;
 pub mod moto_buds;
 pub mod niceboy;
 pub mod ninjutso;

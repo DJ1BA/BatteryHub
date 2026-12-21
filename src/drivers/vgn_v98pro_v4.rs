@@ -77,7 +77,7 @@ pub fn poll(ctx: &mut PollContext) {
                 key: format!("vgn:v98prov4:{pid:04x}:{ck:08x}"),
                 name: if product.is_empty() { "VGN V98Pro V4".to_string() } else { product },
                 kind: DeviceKind::Keyboard,
-                via: if receiver { "2.4 GHz receiver" } else { "USB" }.into(),
+                via: if receiver { "2.4 GHz receiver" } else { "USB cable" }.into(),
                 percent,
                 charging,
                 hw: Some((VID, pid)),
