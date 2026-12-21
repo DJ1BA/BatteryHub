@@ -81,8 +81,93 @@ pub fn check() -> Check {
 }
 
 fn latest_release(repo: &str) -> Result<Release, String> {
-    let body = http_get(&format!("https://api.github.com/repos/{repo}/releases/latest"))?;
-    parse_release(&String::from_utf8_lossy(&body), repo).ok_or_else(|| "unexpected answer from GitHub".into())
+    let (status, body) = http_fetch(&format!("https://api.github.com/repos/{repo}/releases/latest"))?;
+    match status {
+        200 => parse_release(&String::from_utf8_lossy(&body), repo).ok_or_else(|| "unexpected answer from GitHub".into()),
+        // The API is rate-limited (403) or throttled (429): the latest release can still be read
+        // from its SHA256SUMS.txt, which GitHub serves without the API. Only the configured
+        // repository's own redirect is trusted, and only version-specific URLs are built from it.
+        403 | 429 => latest_via_sums(repo),
+        404 => Err("no release found".into()),
+        _ => Err(format!("HTTP {status}")),
+    }
+}
+
+/// The tag a `releases/latest/download/SHA256SUMS.txt` redirect points at, when it is exactly this
+/// repository's release download of that file (HTTPS, github.com, no extra or traversing path).
+fn tag_from_redirect(location: &str, repo: &str) -> Option<String> {
+    let rest = location.strip_prefix(&format!("https://github.com/{repo}/releases/download/"))?;
+    let (tag, file) = rest.split_once('/')?;
+    if file != "SHA256SUMS.txt" || tag.is_empty() || tag == "." || tag == ".." {
+        return None;
+    }
+    if !tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+        return None;
+    }
+    // The tag must carry a numeric version, so it can agree with the setup's name below.
+    let version = tag.trim_start_matches(['v', 'V']);
+    (!version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| tag.to_string())
+}
+
+/// Builds a release from a tag and its SHA256SUMS.txt: exactly one Windows x64 setup whose name
+/// agrees with the tag's version, listed by exactly one valid SHA-256 line. Duplicates, conflicting
+/// lines, other setups or platforms, and damaged manifests all give None. Every URL is the
+/// version-specific download of the configured repository (never `latest`, never another host).
+fn release_from_sums(tag: &str, sums: &str, repo: &str) -> Option<Release> {
+    let version = tag.trim_start_matches(['v', 'V']);
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let setup_name = format!("{SETUP_PREFIX}v{version}.exe");
+    let mut hash: Option<String> = None;
+    let mut setups = 0;
+    for line in sums.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(h), Some(name)) = (it.next(), it.next()) else { continue };
+        let name = name.trim_start_matches('*');
+        if !name.starts_with(SETUP_PREFIX) || !name.ends_with(".exe") {
+            continue; // not a setup (checksums of other assets, notes, …)
+        }
+        setups += 1;
+        if name != setup_name || h.len() != 64 || !h.chars().all(|c| c.is_ascii_hexdigit()) || hash.is_some() {
+            return None; // another version, a bad hash, or a duplicate / conflicting line
+        }
+        hash = Some(h.to_lowercase());
+    }
+    if setups != 1 {
+        return None;
+    }
+    let base = format!("https://github.com/{repo}/releases/download/{tag}");
+    let setup_url = format!("{base}/{setup_name}");
+    if !is_release_asset(&setup_url, repo) {
+        return None;
+    }
+    Some(Release {
+        version: version.to_string(),
+        setup_name,
+        setup_url,
+        sums_url: Some(format!("{base}/SHA256SUMS.txt")),
+        sig_url: Some(format!("{base}/SHA256SUMS.txt.sig")),
+        page_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
+        prerelease: false,
+    })
+}
+
+/// The latest release without the API: follow the latest-download redirect of SHA256SUMS.txt to
+/// its tag (checked to be this repository's own), then read that tag's checksums and build the
+/// release from them. The setup itself is downloaded and verified later by `download`, exactly as
+/// for an API answer.
+fn latest_via_sums(repo: &str) -> Result<Release, String> {
+    let latest_sums = format!("https://github.com/{repo}/releases/latest/download/SHA256SUMS.txt");
+    let (status, location) = http_fetch_no_redirect(&latest_sums)?;
+    if !(300..400).contains(&status) {
+        return Err(if status == 404 { "no release found".into() } else { format!("HTTP {status}") });
+    }
+    let location = location.ok_or("the latest-download redirect had no target")?;
+    let tag = tag_from_redirect(&location, repo).ok_or("the latest-download redirect is not this repository's release")?;
+    let sums_raw = http_get(&format!("https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt"))?;
+    release_from_sums(&tag, &String::from_utf8_lossy(&sums_raw), repo)
+        .ok_or_else(|| "the release's SHA256SUMS.txt does not list exactly one matching setup".into())
 }
 
 /// Every release that has a setup, newest first (for installing a chosen, also older, version).
@@ -353,9 +438,17 @@ pub fn trusted_host(host: &str) -> bool {
     h == "github.com" || h == "api.github.com" || h.ends_with(".githubusercontent.com") || h == "githubusercontent.com"
 }
 
-/// HTTPS GET. Redirects are followed by WinHTTP but never to plain HTTP, and the final address
-/// must be on one of GitHub's hosts. Errors on non-200 answers and on bodies over MAX_BODY.
-pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
+// In tests only: a stand-in for the network, keyed by URL and whether redirects are followed.
+// Returns (status, Location header, body). None lets the real WinHTTP path run.
+#[cfg(test)]
+thread_local! {
+    static FAKE_HTTP: std::cell::RefCell<Option<Box<dyn Fn(&str, bool) -> Result<(u32, Option<String>, Vec<u8>), String>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Opens an HTTPS GET to a GitHub host with the given redirect policy and sends it. The three
+/// handles are returned together so they stay open until the caller is done with the request.
+fn open_request(url: &str, redirect_policy: u32) -> Result<(Handle, Handle, Handle), String> {
     let rest = url.strip_prefix("https://").ok_or("only https URLs are used")?;
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     if !trusted_host(host) {
@@ -373,9 +466,7 @@ pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
             return Err("WinHTTP is not available".into());
         }
         let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000);
-        // Never follow a redirect from HTTPS to HTTP (also WinHTTP's default; set explicitly).
-        let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        let _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy.to_le_bytes()));
+        let _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&redirect_policy.to_le_bytes()));
         let connect = Handle(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0));
         if connect.0.is_null() {
             return Err(format!("cannot reach {host}"));
@@ -396,20 +487,16 @@ pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
         let _ = WinHttpAddRequestHeaders(request.0, &headers, WINHTTP_ADDREQ_FLAG_ADD);
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| format!("no connection ({})", e.message()))?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| format!("no answer ({})", e.message()))?;
-        // Where the redirects ended.
-        let mut buf = vec![0u16; 2048];
-        let mut len = (buf.len() * 2) as u32;
-        if WinHttpQueryOption(request.0, WINHTTP_OPTION_URL, Some(buf.as_mut_ptr().cast()), &mut len).is_ok() {
-            let final_url = String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]);
-            let final_url = final_url.trim_end_matches('\0');
-            let ok = final_url.strip_prefix("https://").and_then(|r| r.split(['/', ':']).next()).is_some_and(trusted_host);
-            if !ok {
-                return Err(format!("the download was redirected to an unexpected address ({final_url})"));
-            }
-        }
-        let mut status = 0u32;
-        let mut len = 4u32;
-        let mut index = 0u32;
+        Ok((session, connect, request))
+    }
+}
+
+/// The response status code (0 when it could not be read).
+fn request_status(request: &Handle) -> u32 {
+    let mut status = 0u32;
+    let mut len = 4u32;
+    let mut index = 0u32;
+    unsafe {
         let _ = WinHttpQueryHeaders(
             request.0,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -418,24 +505,100 @@ pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
             &mut len,
             &mut index,
         );
-        if status != 200 {
-            return Err(if status == 404 { "no release found".into() } else { format!("HTTP {status}") });
-        }
-        let mut body = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let mut read = 0u32;
-            WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read).map_err(|e| e.message().to_string())?;
-            if read == 0 {
-                break;
-            }
-            if body.len() + read as usize > MAX_BODY {
-                return Err("the download is far larger than expected - stopped".into());
-            }
-            body.extend_from_slice(&buf[..read as usize]);
-        }
-        Ok(body)
     }
+    status
+}
+
+/// The Location header of a redirect, if any.
+fn request_location(request: &Handle) -> Option<String> {
+    let mut buf = vec![0u16; 2048];
+    let mut len = (buf.len() * 2) as u32;
+    let mut index = 0u32;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_LOCATION,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr().cast()),
+            &mut len,
+            &mut index,
+        )
+        .is_ok()
+    };
+    ok.then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]).trim_end_matches('\0').to_string())
+}
+
+/// Where the redirects ended must still be an HTTPS GitHub host.
+fn check_final_url(request: &Handle) -> Result<(), String> {
+    let mut buf = vec![0u16; 2048];
+    let mut len = (buf.len() * 2) as u32;
+    if unsafe { WinHttpQueryOption(request.0, WINHTTP_OPTION_URL, Some(buf.as_mut_ptr().cast()), &mut len) }.is_ok() {
+        let final_url = String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]);
+        let final_url = final_url.trim_end_matches('\0');
+        let ok = final_url.strip_prefix("https://").and_then(|r| r.split(['/', ':']).next()).is_some_and(trusted_host);
+        if !ok {
+            return Err(format!("the download was redirected to an unexpected address ({final_url})"));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the whole body, refusing anything over MAX_BODY.
+fn read_body(request: &Handle) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let mut read = 0u32;
+        unsafe {
+            WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read).map_err(|e| e.message().to_string())?;
+        }
+        if read == 0 {
+            break;
+        }
+        if body.len() + read as usize > MAX_BODY {
+            return Err("the download is far larger than expected - stopped".into());
+        }
+        body.extend_from_slice(&buf[..read as usize]);
+    }
+    Ok(body)
+}
+
+/// HTTPS GET returning (status, body). Redirects are followed by WinHTTP but never to plain HTTP,
+/// and the final address must be on one of GitHub's hosts. A non-200 answer gives its status with
+/// an empty body (the caller decides what it means); network failures and oversized bodies error.
+fn http_fetch(url: &str) -> Result<(u32, Vec<u8>), String> {
+    #[cfg(test)]
+    if let Some(r) = FAKE_HTTP.with(|h| h.borrow().as_ref().map(|f| f(url, false))) {
+        return r.map(|(status, _, body)| (status, body));
+    }
+    // Never follow a redirect from HTTPS to HTTP (also WinHTTP's default; set explicitly).
+    let (_session, _connect, request) = open_request(url, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP)?;
+    check_final_url(&request)?;
+    let status = request_status(&request);
+    if status != 200 {
+        return Ok((status, Vec::new()));
+    }
+    Ok((status, read_body(&request)?))
+}
+
+/// HTTPS GET. Errors on non-200 answers and on bodies over MAX_BODY.
+pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    let (status, body) = http_fetch(url)?;
+    if status != 200 {
+        return Err(if status == 404 { "no release found".into() } else { format!("HTTP {status}") });
+    }
+    Ok(body)
+}
+
+/// A single HTTPS GET that does not follow redirects: (status, Location). Used to read the tag a
+/// `releases/latest/download/…` redirect points at before fetching anything from it.
+fn http_fetch_no_redirect(url: &str) -> Result<(u32, Option<String>), String> {
+    #[cfg(test)]
+    if let Some(r) = FAKE_HTTP.with(|h| h.borrow().as_ref().map(|f| f(url, true))) {
+        return r.map(|(status, location, _)| (status, location));
+    }
+    let (_session, _connect, request) = open_request(url, WINHTTP_OPTION_REDIRECT_POLICY_NEVER)?;
+    Ok((request_status(&request), request_location(&request)))
 }
 
 #[cfg(test)]
@@ -583,5 +746,159 @@ mod tests {
         assert!(version_cmp("1.1", "1.0.1.1").is_gt());
         assert!(version_cmp("1.0.1.1", "1.0.1").is_gt());
         assert!(version_cmp("1.5", "1.10").is_lt());
+    }
+
+    // ---- the rate-limit fallback (latest/download/SHA256SUMS.txt) ------------------------------
+
+    /// Installs a fake network for the duration of the returned guard (cleared on drop, so a
+    /// panicking test cannot leak it into the next one).
+    struct FakeGuard;
+    impl Drop for FakeGuard {
+        fn drop(&mut self) {
+            FAKE_HTTP.with(|h| *h.borrow_mut() = None);
+        }
+    }
+    fn set_fake(f: impl Fn(&str, bool) -> Result<(u32, Option<String>, Vec<u8>), String> + 'static) -> FakeGuard {
+        FAKE_HTTP.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+        FakeGuard
+    }
+
+    const SUMS_15: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  BatteryHub-Taskbar-Setup-v1.5.exe\n";
+    const LATEST_API: &str = "https://api.github.com/repos/batteryhub-owner/BatteryHub/releases/latest";
+    const LATEST_SUMS: &str = "https://github.com/batteryhub-owner/BatteryHub/releases/latest/download/SHA256SUMS.txt";
+    const TAG_SUMS: &str = "https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/SHA256SUMS.txt";
+    const REDIRECT_15: &str = "https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/SHA256SUMS.txt";
+
+    /// A fake that rate-limits the API (403 or 429) and serves the v1.5 sums through the redirect.
+    fn rate_limited(status: u32, redirect: &'static str, sums: &'static str) -> impl Fn(&str, bool) -> Result<(u32, Option<String>, Vec<u8>), String> {
+        move |url, no_redirect| {
+            if url == LATEST_API {
+                return Ok((status, None, Vec::new()));
+            }
+            if url == LATEST_SUMS && no_redirect {
+                return Ok((302, Some(redirect.to_string()), Vec::new()));
+            }
+            if url == TAG_SUMS && !no_redirect {
+                return Ok((200, None, sums.as_bytes().to_vec()));
+            }
+            panic!("unexpected request: {url} (no_redirect={no_redirect})");
+        }
+    }
+
+    #[test]
+    fn api_200_is_parsed_as_before() {
+        let _g = set_fake(|url, _| {
+            assert_eq!(url, LATEST_API);
+            Ok((200, None, SAMPLE.as_bytes().to_vec()))
+        });
+        let r = latest_release(TEST_REPO).unwrap();
+        assert_eq!(r.version, "1.5");
+        assert_eq!(r.setup_name, "BatteryHub-Taskbar-Setup-v1.5.exe");
+    }
+
+    #[test]
+    fn rate_limit_falls_back_to_the_sums_redirect() {
+        for status in [403, 429] {
+            let _g = set_fake(rate_limited(status, REDIRECT_15, SUMS_15));
+            let r = latest_release(TEST_REPO).unwrap();
+            assert_eq!(r.version, "1.5");
+            assert_eq!(r.setup_name, "BatteryHub-Taskbar-Setup-v1.5.exe");
+            // Only version-specific URLs of the configured repository, never `latest`.
+            assert_eq!(r.setup_url, "https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/BatteryHub-Taskbar-Setup-v1.5.exe");
+            assert_eq!(r.sums_url.as_deref(), Some(TAG_SUMS));
+            assert_eq!(r.sig_url.as_deref(), Some("https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/SHA256SUMS.txt.sig"));
+            assert!(is_release_asset(&r.setup_url, TEST_REPO));
+            assert!(!r.setup_url.contains("/latest/"));
+        }
+    }
+
+    #[test]
+    fn other_api_errors_do_not_use_the_fallback() {
+        for status in [404u32, 500, 503] {
+            let _g = set_fake(move |url, _| {
+                assert_eq!(url, LATEST_API);
+                Ok((status, None, Vec::new()))
+            });
+            assert!(latest_release(TEST_REPO).is_err(), "status {status}");
+        }
+        // A network failure (timeout) surfaces as an error, not a fallback.
+        let _g = set_fake(|_, _| Err("no connection (timeout)".into()));
+        assert!(latest_release(TEST_REPO).is_err());
+    }
+
+    #[test]
+    fn a_foreign_redirect_is_refused() {
+        for bad in [
+            "https://github.com/someone/else/releases/download/v1.5/SHA256SUMS.txt",
+            "https://github.com/ferloom/Wireless-Device-Battery-Monitor/releases/download/v1.5/SHA256SUMS.txt",
+            "http://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/SHA256SUMS.txt",
+            "https://evil.example/batteryhub-owner/BatteryHub/releases/download/v1.5/SHA256SUMS.txt",
+            "https://github.com/batteryhub-owner/BatteryHub/releases/download/../v1.5/SHA256SUMS.txt",
+            "https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/other.txt",
+            "https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.5/sub/SHA256SUMS.txt",
+        ] {
+            assert!(tag_from_redirect(bad, TEST_REPO).is_none(), "{bad}");
+            let _g = set_fake(rate_limited(403, bad, SUMS_15));
+            // The sums of the real tag are never even fetched: the redirect is rejected first.
+            assert!(latest_release(TEST_REPO).is_err(), "{bad}");
+        }
+        assert_eq!(tag_from_redirect(REDIRECT_15, TEST_REPO).as_deref(), Some("v1.5"));
+    }
+
+    #[test]
+    fn tag_and_setup_version_must_agree() {
+        // The redirect says v1.5 but the manifest lists a v1.6 setup.
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  BatteryHub-Taskbar-Setup-v1.6.exe\n";
+        assert!(release_from_sums("v1.5", sums, TEST_REPO).is_none());
+        // A non-numeric tag is refused.
+        assert!(release_from_sums("nightly", SUMS_15, TEST_REPO).is_none());
+        assert!(tag_from_redirect("https://github.com/batteryhub-owner/BatteryHub/releases/download/nightly/SHA256SUMS.txt", TEST_REPO).is_none());
+    }
+
+    #[test]
+    fn exactly_one_setup_and_one_checksum_line() {
+        let h = "a".repeat(64);
+        let b = "b".repeat(64);
+        // Two setups (different versions) are ambiguous.
+        let two = format!("{h}  BatteryHub-Taskbar-Setup-v1.5.exe\n{b}  BatteryHub-Taskbar-Setup-v1.6.exe\n");
+        assert!(release_from_sums("v1.5", &two, TEST_REPO).is_none());
+        // A duplicate line for the same setup is refused.
+        let dup = format!("{h}  BatteryHub-Taskbar-Setup-v1.5.exe\n{h}  BatteryHub-Taskbar-Setup-v1.5.exe\n");
+        assert!(release_from_sums("v1.5", &dup, TEST_REPO).is_none());
+        // Conflicting hashes for the same setup are refused.
+        let conflict = format!("{h}  BatteryHub-Taskbar-Setup-v1.5.exe\n{b}  BatteryHub-Taskbar-Setup-v1.5.exe\n");
+        assert!(release_from_sums("v1.5", &conflict, TEST_REPO).is_none());
+        // A damaged hash is refused.
+        let bad = "zz  BatteryHub-Taskbar-Setup-v1.5.exe\n";
+        assert!(release_from_sums("v1.5", bad, TEST_REPO).is_none());
+        // No setup at all (only another platform's build) is refused.
+        let other = format!("{h}  BatteryHub-Taskbar-Setup-v1.5-arm64.exe\n");
+        assert!(release_from_sums("v1.5", &other, TEST_REPO).is_none());
+        // Other assets' checksums alongside the one setup are fine.
+        let ok = format!("{h}  BatteryHub-Taskbar-Setup-v1.5.exe\n{b}  portable.zip\n");
+        let r = release_from_sums("v1.5", &ok, TEST_REPO).unwrap();
+        assert_eq!(r.version, "1.5");
+    }
+
+    #[test]
+    fn the_fallback_pins_the_tag_it_read() {
+        // The first check reads v1.5; a later one would read v1.6. The first release keeps v1.5's
+        // URLs, so a changed `latest` between the check and the download cannot swap the file.
+        let _g = set_fake(rate_limited(403, REDIRECT_15, SUMS_15));
+        let first = latest_release(TEST_REPO).unwrap();
+        assert!(first.setup_url.contains("/download/v1.5/"));
+        let _g2 = set_fake(|url, no_redirect| {
+            if url == LATEST_API {
+                return Ok((403, None, Vec::new()));
+            }
+            if url == LATEST_SUMS && no_redirect {
+                return Ok((302, Some("https://github.com/batteryhub-owner/BatteryHub/releases/download/v1.6/SHA256SUMS.txt".into()), Vec::new()));
+            }
+            Ok((200, None, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  BatteryHub-Taskbar-Setup-v1.6.exe\n".as_bytes().to_vec()))
+        });
+        let second = latest_release(TEST_REPO).unwrap();
+        assert_eq!(second.version, "1.6");
+        assert!(first.setup_url.contains("/download/v1.5/"));
+        assert_eq!(first.version, "1.5");
     }
 }
