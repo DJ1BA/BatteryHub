@@ -18,12 +18,20 @@
 //! A single-battery model (WH-1000XM5) must never be asked for the earbuds' levels: it can answer
 //! 22 01 / 22 09 with a bogus single value. So v2 reads the capability table first and only asks the
 //! declared types; with no usable table it falls back to a safe single-level read, then to Windows.
-use super::bt_link::{Device, Reading, SERVICES, Socket};
-use crate::device::Buds;
+use super::bt_link::{Device, Link, Model, Reading, SERVICES, Socket};
+use crate::device::{Buds, DeviceKind};
 use crate::util::Deadline;
 
 const ACK: u8 = 0x01;
 const COMMAND: u8 = 0x0C;
+
+pub(super) const MODEL: Model = Model { matches, read, kind: DeviceKind::Headset, thread: "sony mdr session" };
+
+/// A Sony audio device: a Sony vendor id on a profile node with an audio class, or one of the two
+/// known Sony services (the service is Sony's own, so it matches even without the class).
+pub(super) fn matches(d: &Device) -> bool {
+    (d.sony && d.audio()) || SERVICES.iter().any(|&s| d.has(s))
+}
 
 pub(super) fn encode(kind: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     let mut raw = vec![kind, seq];
@@ -134,20 +142,7 @@ fn case(p: &[u8], sub: u8) -> Option<(i32, bool)> {
 }
 
 /// The transport a session runs over: the real RFCOMM socket, or a scripted link in tests.
-pub(super) trait Link {
-    fn send(&self, data: &[u8]) -> bool;
-    fn recv(&self, ms: u32) -> Option<Vec<u8>>;
-}
-
-impl Link for Socket {
-    fn send(&self, data: &[u8]) -> bool {
-        Socket::send(self, data)
-    }
-    fn recv(&self, ms: u32) -> Option<Vec<u8>> {
-        Socket::recv(self, ms)
-    }
-}
-
+/// (`Link` lives in bt_link so every RFCOMM protocol shares it.)
 struct Session<'a, L: Link> {
     socket: &'a L,
     end: &'a Deadline,

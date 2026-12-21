@@ -13,7 +13,7 @@
 //! stay apart.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use windows::Win32::Devices::Bluetooth::{AF_BTH, BTHPROTO_RFCOMM, SOCKADDR_BTH};
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
@@ -90,6 +90,52 @@ impl Socket {
     }
 }
 
+/// The transport a session runs over: the real RFCOMM socket, or a scripted link in tests.
+pub(super) trait Link {
+    fn send(&self, data: &[u8]) -> bool;
+    fn recv(&self, ms: u32) -> Option<Vec<u8>>;
+}
+
+impl Link for Socket {
+    fn send(&self, data: &[u8]) -> bool {
+        Socket::send(self, data)
+    }
+    fn recv(&self, ms: u32) -> Option<Vec<u8>> {
+        Socket::recv(self, ms)
+    }
+}
+
+/// Accumulates input bytes (within the session deadline) until `find` accepts a whole frame. Split
+/// and coalesced RFCOMM reads are handled by re-scanning the growing buffer; an unrelated or partial
+/// frame is skipped, never parsed as a battery. The buffer is bounded so a chatty link cannot grow it
+/// without limit.
+pub(super) fn read_until<T>(socket: &impl Link, end: &Deadline, find: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        if let Some(v) = find(&buf) {
+            return Some(v);
+        }
+        if end.left_ms() == 0 || buf.len() > 8192 {
+            return None;
+        }
+        let more = socket.recv(end.left_ms())?;
+        buf.extend(more);
+    }
+}
+
+/// One RFCOMM battery protocol. The first model that matches a device reads it, so a container never
+/// opens two protocols at once; the specific matchers come before any broad one.
+pub(super) struct Model {
+    pub matches: fn(&Device) -> bool,
+    pub read: fn(&Device, &Deadline) -> Option<Reading>,
+    pub kind: DeviceKind,
+    pub thread: &'static str,
+}
+
+/// The first match reads the device. The Sony / Melody / FreeBuds matchers restrict by service and
+/// model name, so a container opens at most one protocol and a random device is never paged.
+const MODELS: &[Model] = &[super::sony_mdr::MODEL, super::oppo_melody::MODEL, super::huawei_freebuds::MODEL];
+
 // ---- connected Sony headphones ------------------------------------------------------------------
 
 /// A classic Bluetooth device Windows reports as connected, with the services it exposes.
@@ -156,7 +202,7 @@ fn connected() -> Vec<Device> {
             d.sony |= sony;
         }
     }
-    devices.into_values().filter(|d| (d.sony && d.audio()) || SERVICES.iter().any(|&s| d.has(s))).collect()
+    devices.into_values().filter(|d| MODELS.iter().any(|m| (m.matches)(d))).collect()
 }
 
 // ---- readings -----------------------------------------------------------------------------------
@@ -189,11 +235,17 @@ struct Slot {
     running: bool,
     last: Option<Reading>,
     accessed: u64,
+    /// The session generation this slot last started. A worker only writes back while its captured
+    /// generation still matches, so a stale result from a previous connection can never overwrite a
+    /// newer device's slot.
+    generation: u64,
 }
 
 static SLOTS: Mutex<Option<BTreeMap<String, Slot>>> = Mutex::new(None);
 /// Full reads so far, so a device that missed one (it was away) is asked again at once.
 static READS: AtomicU32 = AtomicU32::new(0);
+/// Monotonic session counter: each started session gets a unique, increasing generation.
+static GEN: AtomicU64 = AtomicU64::new(0);
 
 fn with_slots<R>(f: impl FnOnce(&mut BTreeMap<String, Slot>) -> R) -> R {
     let mut g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -203,6 +255,30 @@ fn with_slots<R>(f: impl FnOnce(&mut BTreeMap<String, Slot>) -> R) -> R {
 /// Seconds until the next session after `failures` failed ones (5, 10, 20, then 30 min).
 fn backoff(failures: u32) -> u64 {
     (SESSION_EVERY << (failures.saturating_sub(1)).min(3)).min(1800)
+}
+
+/// Writes a session result back only while `gen` still owns the slot. A stale generation (the device
+/// reconnected and a newer session started, or the slot was dropped) is ignored, so an old result can
+/// never overwrite a newer device's state. Returns whether it was applied. Pure: unit-tested.
+fn complete_session(slots: &mut BTreeMap<String, Slot>, id: &str, sess_gen: u64, got: Option<Reading>, done: u64) -> bool {
+    let Some(slot) = slots.get_mut(id) else { return false };
+    if slot.generation != sess_gen {
+        return false;
+    }
+    slot.running = false;
+    match got {
+        Some(mut r) => {
+            r.measured_at = done;
+            slot.failures = 0;
+            slot.next = done + SESSION_EVERY;
+            slot.last = Some(r);
+        }
+        None => {
+            slot.failures += 1;
+            slot.next = done + backoff(slot.failures);
+        }
+    }
+    true
 }
 
 fn reserve_slot(slots: &mut BTreeMap<String, Slot>, id: &str, now: u64) -> bool {
@@ -258,48 +334,49 @@ pub fn poll(ctx: &mut PollContext) {
         if ctx.out.iter().any(|o| o.bt_container == d.container && o.connected) {
             continue;
         }
+        // One protocol per container: the first matching model reads it, never two at once.
+        let Some(model) = MODELS.iter().find(|m| (m.matches)(&d)) else { continue };
         let id = d.container.clone();
         let start = with_slots(|slots| {
             if !reserve_slot(slots, &id, now) {
-                return false;
+                return None;
             }
             let running = slots.values().filter(|s| s.running).count();
             let slot = slots.get_mut(&id).unwrap();
             if slot.running || now < slot.next || running >= MAX_CONCURRENT {
-                return false;
+                return None;
             }
+            let sess_gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
             slot.running = true;
+            slot.generation = sess_gen;
             slot.next = now + SESSION_EVERY; // provisional; the session fixes it on completion
-            true
+            Some(sess_gen)
         });
-        if start {
+        if let Some(sess_gen) = start {
             let device = d.clone();
             let id2 = id.clone();
-            std::thread::Builder::new()
-                .name("sony mdr session".into())
+            let read = model.read;
+            let spawned = std::thread::Builder::new()
+                .name(model.thread.into())
                 .stack_size(64 * 1024)
                 .spawn(move || {
                     let end = Deadline::in_ms(SESSION_MS);
-                    let got = super::sony_mdr::read(&device, &end);
+                    let got = read(&device, &end);
                     let done = crate::history::now_secs();
                     with_slots(|slots| {
-                        let Some(slot) = slots.get_mut(&id2) else { return };
-                        slot.running = false;
-                        match got {
-                            Some(mut r) => {
-                                r.measured_at = done;
-                                slot.failures = 0;
-                                slot.next = done + SESSION_EVERY;
-                                slot.last = Some(r);
-                            }
-                            None => {
-                                slot.failures += 1;
-                                slot.next = done + backoff(slot.failures);
-                            }
-                        }
+                        complete_session(slots, &id2, sess_gen, got, done);
                     });
-                })
-                .ok();
+                });
+            if spawned.is_err() {
+                // The thread never started: free the running slot so the device is not stuck forever.
+                with_slots(|slots| {
+                    if let Some(slot) = slots.get_mut(&id)
+                        && slot.generation == sess_gen
+                    {
+                        slot.running = false;
+                    }
+                });
+            }
         }
         // Report the latest answer without waiting: a fresh one enriches the entry, an older one is
         // held, and none leaves the Windows fallback free to report the device.
@@ -307,7 +384,7 @@ pub fn poll(ctx: &mut PollContext) {
         if let Some(r) = last {
             let age = now.saturating_sub(r.measured_at);
             if age < KEEP_SECS {
-                ctx.out.push(status(&d.container, d.name.clone(), DeviceKind::Headset, r, age >= FRESH_SECS));
+                ctx.out.push(status(&d.container, d.name.clone(), model.kind, r, age >= FRESH_SECS));
             }
         }
     }
@@ -378,5 +455,33 @@ mod tests {
         // The key is the container, so two same-named devices stay apart.
         assert_eq!(held.key, "bt:{C}");
         assert_eq!(fresh.bt_container, "{C}");
+    }
+
+    #[test]
+    fn a_stale_session_cannot_overwrite_a_newer_generation() {
+        let mut slots = BTreeMap::new();
+        slots.insert("{C}".to_string(), Slot { running: true, generation: 1, ..Default::default() });
+        // The current generation's result is applied and frees the slot.
+        assert!(complete_session(&mut slots, "{C}", 1, Some(Reading::level(70, false)), 1000));
+        assert_eq!(slots["{C}"].last.unwrap().percent, 70);
+        assert!(!slots["{C}"].running);
+        // A reconnect starts generation 2 with its own fresh reading and a running session.
+        let s = slots.get_mut("{C}").unwrap();
+        s.generation = 2;
+        s.running = true;
+        s.last = Some(Reading::level(40, false));
+        // The old generation-1 worker completes late: it must NOT overwrite generation 2's state.
+        assert!(!complete_session(&mut slots, "{C}", 1, Some(Reading::level(99, true)), 2000));
+        assert_eq!(slots["{C}"].last.unwrap().percent, 40);
+        assert!(slots["{C}"].running);
+        assert_eq!(slots["{C}"].generation, 2);
+        // The current generation completes normally.
+        assert!(complete_session(&mut slots, "{C}", 2, Some(Reading::level(45, false)), 2100));
+        assert_eq!(slots["{C}"].last.unwrap().percent, 45);
+        assert!(!slots["{C}"].running);
+        // A failure backs off; a dropped slot (device gone) ignores any completion.
+        assert!(complete_session(&mut slots, "{C}", 2, None, 2200));
+        assert_eq!(slots["{C}"].failures, 1);
+        assert!(!complete_session(&mut slots, "{gone}", 5, Some(Reading::level(10, false)), 3000));
     }
 }
