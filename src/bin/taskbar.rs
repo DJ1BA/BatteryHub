@@ -4880,8 +4880,7 @@ impl App {
         };
         let merged = &self.merged;
         let ids = batteryhub::ps_id::load();
-        let anchors = batteryhub::charge_sleep::anchors_load();
-        self.charge_sleep.observe(readings, poll, |key, selected| charge_sleep::matches_device(merged, readings, &ids, &anchors, key, selected));
+        self.charge_sleep.observe(readings, poll, |key, selected| charge_sleep::matches_device(merged, readings, &ids, key, selected));
         batteryhub::main_window::set_charge_sleep_state(self.charge_sleep.state());
     }
 
