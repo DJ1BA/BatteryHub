@@ -397,27 +397,31 @@ fn query(port: u16) -> Probe {
 // ---- pure decisions (unit-tested) ---------------------------------------------------------------
 
 /// Which DSX devices become BatteryHub rows: the ones not already covered by a direct physical
-/// HID read of the same model (`direct_count`). When only some controllers of a model are
-/// readable directly, the surplus is taken from the DSX devices whose link matches the hidden
-/// physical link first (a hidden Bluetooth controller is the Bluetooth entry), then by Index.
-/// Two identical physical controllers stay two rows (different MACs). Pure.
-pub fn fallback_rows(dsx: &[DsxDevice], direct_count: impl Fn(u16) -> usize, hidden: &[(u16, bool)]) -> Vec<DsxDevice> {
+/// HID read of the same model. A DSX entry whose address was verified on a directly read
+/// controller of that model (`direct_ids`, (pid, canonical MAC)) is excluded by that proven
+/// match, so the second controller stays visible whatever the enumeration order. The remaining
+/// surplus is covered by the old count / link / Index heuristic (`direct_count`), which serves
+/// the percent display only — never a confirmed identity or charging. Two identical physical
+/// controllers stay two rows (different MACs). Pure.
+pub fn fallback_rows(dsx: &[DsxDevice], direct_count: impl Fn(u16) -> usize, hidden: &[(u16, bool)], direct_ids: &[(u16, String)]) -> Vec<DsxDevice> {
     let mut pids: Vec<u16> = dsx.iter().map(|d| d.pid).collect();
     pids.sort_unstable();
     pids.dedup();
     let mut out = Vec::new();
     for pid in pids {
-        let mut devs: Vec<&DsxDevice> = dsx.iter().filter(|d| d.pid == pid).collect();
-        let need = devs.len().saturating_sub(direct_count(pid));
+        let devs: Vec<&DsxDevice> = dsx.iter().filter(|d| d.pid == pid).collect();
+        let known: Vec<&str> = direct_ids.iter().filter(|(p, _)| *p == pid).map(|(_, m)| m.as_str()).collect();
+        let mut rest: Vec<&DsxDevice> = devs.into_iter().filter(|d| !canonical_mac(&d.mac).is_some_and(|m| known.contains(&m.as_str()))).collect();
+        let need = rest.len().saturating_sub(direct_count(pid).saturating_sub(known.len()));
         if need == 0 {
             continue;
         }
         let want_bt = hidden.iter().find(|(p, _)| *p == pid).map(|(_, bt)| *bt);
-        devs.sort_by_key(|d| {
+        rest.sort_by_key(|d| {
             let link_match = matches!((want_bt, d.link), (Some(bt), Some(l)) if (l == Link::Bluetooth) == bt);
             (!link_match, d.index)
         });
-        out.extend(devs.into_iter().take(need).cloned());
+        out.extend(rest.into_iter().take(need).cloned());
     }
     out
 }
@@ -436,6 +440,28 @@ pub fn held(last: &[(DsxDevice, u64)], now: u64, mac: &str, index: i32) -> Optio
 /// only when DSX gave no MAC.
 pub fn row_key(d: &DsxDevice) -> String {
     if d.mac.is_empty() { format!("ps:dsx:idx{}", d.index) } else { format!("ps:dsx:{}", d.mac.to_ascii_lowercase().replace([':', '-'], "")) }
+}
+
+/// Strictly normalizes a six-byte controller address to 12 lowercase hex digits. Accepts the
+/// expected forms (with `:` or `-` separators, or bare, any case); rejects empty, wrong-length,
+/// non-hex, all-zero and all-FF values. A name, PID, HID path or Index is never an address.
+pub fn canonical_mac(mac: &str) -> Option<String> {
+    let hex = match mac.len() {
+        12 => mac.to_ascii_lowercase(),
+        17 => {
+            let b = mac.as_bytes();
+            let sep = b[2];
+            if (sep != b':' && sep != b'-') || ![5, 8, 11, 14].iter().all(|&i| b[i] == sep) {
+                return None;
+            }
+            mac.chars().filter(|c| *c != sep as char).collect::<String>().to_ascii_lowercase()
+        }
+        _ => return None,
+    };
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) || hex == "000000000000" || hex == "ffffffffffff" {
+        return None;
+    }
+    Some(hex)
 }
 
 #[cfg(test)]
@@ -551,18 +577,75 @@ mod tests {
     fn direct_reads_win_and_the_surplus_prefers_the_hidden_link() {
         let dsx = vec![dev(0, "AA", 0x0CE6, Some(Link::Usb), Some(80)), dev(1, "BB", 0x0CE6, Some(Link::Bluetooth), Some(40))];
         // Both controllers readable directly: no DSX rows at all.
-        assert!(fallback_rows(&dsx, |_| 2, &[]).is_empty());
+        assert!(fallback_rows(&dsx, |_| 2, &[], &[]).is_empty());
         // One readable directly, the hidden one is Bluetooth: the BT entry fills the gap.
-        let rows = fallback_rows(&dsx, |_| 1, &[(0x0CE6, true)]);
+        let rows = fallback_rows(&dsx, |_| 1, &[(0x0CE6, true)], &[]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].mac, "BB");
         // Nothing readable directly, one hidden BT controller: both DSX devices become rows.
-        assert_eq!(fallback_rows(&dsx, |_| 0, &[(0x0CE6, true)]).len(), 2);
+        assert_eq!(fallback_rows(&dsx, |_| 0, &[(0x0CE6, true)], &[]).len(), 2);
         // A different model's direct read does not silence this one.
-        assert_eq!(fallback_rows(&dsx, |pid| usize::from(pid == 0x0DF2), &[]).len(), 2);
+        assert_eq!(fallback_rows(&dsx, |pid| usize::from(pid == 0x0DF2), &[], &[]).len(), 2);
         // No hidden link known: deterministic by Index.
-        let rows = fallback_rows(&dsx, |_| 1, &[]);
+        let rows = fallback_rows(&dsx, |_| 1, &[], &[]);
         assert_eq!(rows[0].mac, "AA");
+    }
+
+    #[test]
+    fn canonical_mac_accepts_the_expected_forms_and_rejects_everything_else() {
+        for ok in ["58:10:31:BF:FC:ED", "58-10-31-bf-fc-ed", "581031BFFCED", "581031bffced"] {
+            assert_eq!(canonical_mac(ok).as_deref(), Some("581031bffced"), "{ok}");
+        }
+        for bad in [
+            "",
+            "58:10:31:BF:FC",
+            "58:10:31:BF:FC:ED:00",
+            "581031bffce",
+            "581031bffced0",
+            "58:10:31:BF:FC:EG",
+            "581031bffcez",
+            "00:00:00:00:00:00",
+            "000000000000",
+            "FF:FF:FF:FF:FF:FF",
+            "ffffffffffff",
+            "58:10-31:BF:FC:ED",
+            "58.10.31.BF.FC.ED",
+            "581031bffcéd",
+            "idx0",
+            "DualSense",
+        ] {
+            assert_eq!(canonical_mac(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_proven_direct_match_excludes_that_dsx_entry_and_keeps_the_other_controller() {
+        let mac_a = canonical_mac("58:10:31:BF:FC:ED").unwrap();
+        let mac_b = canonical_mac("58:10:31:BF:FC:EE").unwrap();
+        let a = dev(0, "58:10:31:BF:FC:ED", 0x0CE6, Some(Link::Usb), Some(80));
+        let b = dev(1, "58:10:31:BF:FC:EE", 0x0CE6, Some(Link::Bluetooth), Some(40));
+        // A is read directly with a verified address: its DSX entry never becomes a second row,
+        // B stays visible — in both enumeration orders, whatever the link heuristic would pick.
+        for dsx in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let rows = fallback_rows(&dsx, |_| 1, &[], &[(0x0CE6, mac_a.clone())]);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].mac, b.mac);
+        }
+        // The old count-only heuristic could drop B and duplicate A when the links mislead it.
+        let rows = fallback_rows(&[a.clone(), b.clone()], |_| 1, &[(0x0CE6, false)], &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].mac, a.mac);
+        // Both verified: nothing left for DSX.
+        assert!(fallback_rows(&[a.clone(), b.clone()], |_| 2, &[], &[(0x0CE6, mac_a.clone()), (0x0CE6, mac_b.clone())]).is_empty());
+        // A verified address of another model does not exclude this model's entries.
+        assert_eq!(fallback_rows(&[a.clone(), b.clone()], |_| 1, &[], &[(0x0DF2, mac_a.clone())]).len(), 1);
+        // An invalid DSX MAC is never a proven match; the count heuristic still applies.
+        let bad = dev(2, "XX", 0x0CE6, Some(Link::Usb), Some(60));
+        let rows = fallback_rows(&[a.clone(), bad.clone()], |_| 1, &[], &[(0x0CE6, mac_a.clone())]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].mac, "XX");
+        // No verified address anywhere: the previous behaviour is unchanged.
+        assert_eq!(fallback_rows(&[a, b], |_| 1, &[], &[]).len(), 1);
     }
 
     #[test]

@@ -390,6 +390,38 @@ impl Session {
     }
 }
 
+/// Whether one reading row belongs to the selected device: a manual join first, then the exact
+/// row key, then the verified physical identity (one DualSense / Edge across DSX and direct HID,
+/// USB / Bluetooth and restarts). Shared by the taskbar's charge readings and the rule widget
+/// (check mark, deselection, offline rows) so every place matches the same way. `ids` are the
+/// persisted verified identities of HID row keys (ps_id::load).
+pub fn matches_device(merged: &HashMap<String, String>, readings: &[DeviceStatus], ids: &[(String, String)], key: &str, selected: &str) -> bool {
+    if merged.contains_key(selected) {
+        crate::settings::resolve_merged(merged, key) == crate::settings::resolve_merged(merged, selected)
+    } else {
+        key == selected
+            || (merged.contains_key(key) && crate::settings::resolve_merged(merged, key) == selected)
+            || crate::ps_id::same_device(readings, ids, key, selected)
+    }
+}
+
+/// The strongest charge state among the readings that belong to the selected device.
+pub fn selected_charge(readings: &[DeviceStatus], selected: &str, matches: impl Fn(&str, &str) -> bool) -> Charge {
+    readings
+        .iter()
+        .filter(|r| matches(&r.key, selected))
+        .map(Charge::from_reading)
+        .max_by_key(|c| match c {
+            Charge::Unknown => 0,
+            Charge::Cached => 1,
+            Charge::OnBattery => 2,
+            Charge::ChargingWithoutLevel => 3,
+            Charge::Charging => 4,
+            Charge::Full => 5,
+        })
+        .unwrap_or(Charge::Unknown)
+}
+
 /// Runtime owner used by the taskbar. Secondary and diagnostic instances have no power access.
 #[derive(Default)]
 pub struct Controller {
@@ -413,21 +445,7 @@ impl Controller {
         if !self.available || (!self.session.rule.enabled && self.session.original.is_none() && self.session.blocked_devices.is_empty()) {
             return;
         }
-        let reading = |selected: &str| {
-            readings
-                .iter()
-                .filter(|r| matches_device(&r.key, selected))
-                .map(Charge::from_reading)
-                .max_by_key(|c| match c {
-                    Charge::Unknown => 0,
-                    Charge::Cached => 1,
-                    Charge::OnBattery => 2,
-                    Charge::ChargingWithoutLevel => 3,
-                    Charge::Charging => 4,
-                    Charge::Full => 5,
-                })
-                .unwrap_or(Charge::Unknown)
-        };
+        let reading = |selected: &str| selected_charge(readings, selected, &matches_device);
         self.session.observe(&mut WindowsPower, reading, poll);
     }
 
@@ -754,22 +772,273 @@ mod tests {
         assert_eq!(power.first_plan(), (2700, 0));
     }
 
+    /// The real row keys of one physical DualSense (MAC 58:10:31:BF:FC:ED): DSX by MAC, direct
+    /// HID by the interface path hash. The verified identity is what the drivers attach.
+    fn dualsense_rows() -> (DeviceStatus, DeviceStatus, DeviceStatus) {
+        let id = crate::ps_id::id_of(0x0CE6, "58:10:31:BF:FC:ED").unwrap();
+        let dsx = DeviceStatus {
+            key: "ps:dsx:581031bffced".into(),
+            percent: 30,
+            connected: true,
+            source: "DSX".into(),
+            verified_id: Some(id.clone()),
+            ..Default::default()
+        };
+        let usb_path = r"\\?\hid#vid_054c&pid_0ce6&mi_03#4&21d53377&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let bt_path = r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6#8&196f9ab8&3&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let hid = |path: &str| DeviceStatus {
+            key: format!("ps:0ce6:{}", crate::util::fnv1a(path)),
+            percent: 30,
+            charging: true,
+            charge_reported: true,
+            connected: true,
+            verified_id: Some(id.clone()),
+            ..Default::default()
+        };
+        (dsx, hid(usb_path), hid(bt_path))
+    }
+
+    /// One observe step through the production matching and aggregation (what the taskbar does).
+    fn observe_readings(session: &mut Session, power: &mut TestPower, readings: &[DeviceStatus], ids: &[(String, String)], poll: Poll) {
+        let merged = HashMap::new();
+        session.observe(power, |sel| selected_charge(readings, sel, |k, s| matches_device(&merged, readings, ids, k, s)), poll);
+    }
+
     #[test]
     fn a_percent_only_dualsense_waits_but_a_fresh_hid_charge_applies() {
+        let (dsx, hid, _) = dualsense_rows();
+        assert_ne!(dsx.key, hid.key);
         let mut power = TestPower::new(2700, 0);
-        let rule = Rule { devices: ["dualsense".into()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let rule = Rule { devices: [dsx.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
         let mut session = Session { rule, ..Session::default() };
         // DSX gives a percent and a connection type, no charging flag: selected, but no timers.
-        let dsx = DeviceStatus { key: "dualsense".into(), percent: 30, connected: true, source: "DSX".into(), ..Default::default() };
         assert_eq!(Charge::from_reading(&dsx), Charge::Unknown);
-        session.observe(&mut power, |_| Charge::from_reading(&dsx), Poll::Full);
+        observe_readings(&mut session, &mut power, &[dsx.clone()], &[], Poll::Full);
         assert_eq!(power.saves, 0);
         assert_eq!(power.first_plan(), (2700, 0));
-        // The physical DualSense over HID reports a trustworthy charging flag.
-        let hid = DeviceStatus { key: "dualsense".into(), percent: 30, charging: true, charge_reported: true, connected: true, ..Default::default() };
+        // The physical DualSense over HID reports a trustworthy charging flag: the selection
+        // follows the verified identity, not the row key.
         assert_eq!(Charge::from_reading(&hid), Charge::Charging);
-        session.observe(&mut power, |_| Charge::from_reading(&hid), Poll::Full);
+        observe_readings(&mut session, &mut power, &[hid], &[], Poll::Full);
         assert_eq!(power.first_plan(), (300, 1200));
+    }
+
+    #[test]
+    fn dualsense_selection_survives_the_dsx_hid_source_switch() {
+        // Real row keys: DSX identifies the controller by its MAC, direct HID by the interface
+        // path hash. One physical DualSense keeps its selection when the reading moves between
+        // the two sources (the old same-key test masked this).
+        let (dsx, hid, _) = dualsense_rows();
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: [dsx.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        // DSX only: selected, percent-only, no timers.
+        observe_readings(&mut session, &mut power, &[dsx.clone()], &[], Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+        // The physical controller becomes readable over HID: the fresh charging flag of the
+        // same controller must apply the short timers under the existing selection.
+        observe_readings(&mut session, &mut power, &[hid.clone()], &[], Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        // Back to DSX: the same selection is still there, the session is not restarted and the
+        // saved original timers are not rewritten.
+        observe_readings(&mut session, &mut power, &[dsx.clone()], &[], Poll::Full);
+        assert_eq!(power.saves, 1);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // The other direction: a selection saved on the HID key survives a DSX-only poll and
+        // applies again when the HID reading returns. The persisted identity of the HID key
+        // (written while it was readable) is what names the controller on the DSX row.
+        let ids = vec![(hid.key.clone(), hid.verified_id.clone().unwrap())];
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: [hid.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        observe_readings(&mut session, &mut power, &[hid.clone()], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        let merged = HashMap::new();
+        assert!(matches_device(&merged, &[dsx.clone()], &ids, &dsx.key, &hid.key));
+        observe_readings(&mut session, &mut power, &[dsx.clone()], &ids, Poll::Full);
+        assert_eq!(power.saves, 1); // Unknown (percent only) is one missed report, not an unplug
+        observe_readings(&mut session, &mut power, &[hid.clone()], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        // Unplugged: the journal is restored exactly once.
+        let off = DeviceStatus { charging: false, ..hid.clone() };
+        observe_readings(&mut session, &mut power, &[off], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (2700, 0));
+        assert_eq!(power.saves, 1);
+        assert!(power.original.is_none());
+    }
+
+    #[test]
+    fn usb_bluetooth_switch_keeps_the_session_and_the_journal() {
+        let (_, usb, bt) = dualsense_rows();
+        assert_ne!(usb.key, bt.key);
+        // The verified identities of both interface keys, as ps_id::remember persists them
+        // while each link is read: a poll that sees only the other link still names the device.
+        let id = usb.verified_id.clone().unwrap();
+        let ids = vec![(usb.key.clone(), id.clone()), (bt.key.clone(), id)];
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: [usb.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        observe_readings(&mut session, &mut power, &[usb.clone()], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // The cable is replaced by the Bluetooth link of the same controller: the active
+        // session continues, no second journal entry, no rewritten original timers.
+        observe_readings(&mut session, &mut power, &[bt.clone()], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        observe_readings(&mut session, &mut power, &[usb.clone()], &ids, Poll::Full);
+        assert_eq!(power.saves, 1);
+        // Both links visible at once: still one session.
+        observe_readings(&mut session, &mut power, &[usb.clone(), bt.clone()], &ids, Poll::Full);
+        assert_eq!(power.saves, 1);
+        let off = DeviceStatus { charging: false, ..bt };
+        observe_readings(&mut session, &mut power, &[off], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (2700, 0));
+        assert_eq!(power.saves, 1);
+    }
+
+    #[test]
+    fn cold_start_matches_a_saved_dsx_key_to_hid_and_a_saved_hid_key_to_dsx() {
+        let (dsx, hid, _) = dualsense_rows();
+        // Saved on the DSX key; after a restart only the physical HID is visible on the first
+        // poll: the selection applies as soon as the fresh charging flag arrives.
+        let saved = Rule { devices: [dsx.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let saved = Rule::decode(&saved.encode());
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session::default();
+        session.initialize(&mut power, saved);
+        observe_readings(&mut session, &mut power, &[hid.clone()], &[], Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        // Saved on the HID key; after a restart only DSX is visible. The persisted verified
+        // identity (written while HID was readable) keeps the selection on this controller;
+        // percent-only DSX waits, and the returning HID charge applies without a new journal.
+        let ids = vec![(hid.key.clone(), hid.verified_id.clone().unwrap())];
+        let saved = Rule { devices: [hid.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let saved = Rule::decode(&saved.encode());
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session::default();
+        session.initialize(&mut power, saved.clone());
+        let merged = HashMap::new();
+        assert!(matches_device(&merged, &[dsx.clone()], &ids, &dsx.key, &hid.key));
+        observe_readings(&mut session, &mut power, &[dsx.clone()], &ids, Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+        observe_readings(&mut session, &mut power, &[hid.clone()], &ids, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        // Without the persisted identity an old HID key is not guessed onto the DSX row.
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: saved, ..Session::default() };
+        observe_readings(&mut session, &mut power, &[dsx], &[], Poll::Full);
+        assert!(!matches_device(&merged, &[], &[], "ps:dsx:581031bffced", &hid.key));
+        assert_eq!(power.saves, 0);
+    }
+
+    #[test]
+    fn two_identical_dualsenses_do_not_share_the_selection_or_the_charge() {
+        let (dsx_a, hid_a, _) = dualsense_rows();
+        let id_b = crate::ps_id::id_of(0x0CE6, "58:10:31:BF:FC:EE").unwrap();
+        let hid_b = DeviceStatus {
+            key: format!("ps:0ce6:{}", crate::util::fnv1a(r"\\?\hid#vid_054c&pid_0ce6&mi_03#bbb#{guid}")),
+            percent: 60,
+            charging: true,
+            charge_reported: true,
+            connected: true,
+            verified_id: Some(id_b.clone()),
+            ..Default::default()
+        };
+        let dsx_b = DeviceStatus {
+            key: "ps:dsx:581031bffcee".into(),
+            percent: 60,
+            connected: true,
+            source: "DSX".into(),
+            verified_id: Some(id_b),
+            ..Default::default()
+        };
+        assert_ne!(hid_a.key, hid_b.key);
+        // Only A is selected; B reports charging in every source combination and enumeration
+        // order: the timers never fire.
+        for selected in [&hid_a.key, &dsx_a.key] {
+            for readings in [vec![hid_b.clone()], vec![dsx_b.clone(), hid_b.clone()], vec![hid_b.clone(), dsx_b.clone()]] {
+                let mut power = TestPower::new(2700, 0);
+                let rule = Rule { devices: [selected.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+                let mut session = Session { rule, ..Session::default() };
+                observe_readings(&mut session, &mut power, &readings, &[], Poll::Full);
+                assert_eq!(power.saves, 0, "B's charge fired under A's selection ({} rows)", readings.len());
+                assert_eq!(power.first_plan(), (2700, 0));
+            }
+        }
+        // A charging applies; B charging alone afterwards does not keep it.
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: [hid_a.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule, ..Session::default() };
+        observe_readings(&mut session, &mut power, &[hid_a.clone(), hid_b.clone()], &[], Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        let a_off = DeviceStatus { charging: false, ..hid_a.clone() };
+        observe_readings(&mut session, &mut power, &[a_off, hid_b], &[], Poll::Full);
+        assert_eq!(power.first_plan(), (2700, 0));
+        assert_eq!(power.saves, 1);
+    }
+
+    #[test]
+    fn unverified_or_conflicting_addresses_never_transfer_the_selection() {
+        let (dsx, hid, _) = dualsense_rows();
+        let mut power = TestPower::new(2700, 0);
+        let rule = Rule { devices: [dsx.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        // An index-only DSX selection, an empty / invalid / broadcast address, or a corrupted
+        // report leaves no verified identity: a charging HID row of some other key never fires.
+        for selected in ["ps:dsx:idx0", "ps:dsx:", "ps:dsx:XX", "ps:dsx:000000000000", "ps:dsx:ffffffffffff"] {
+            let rule = Rule { devices: [selected.into()].into(), ..rule.clone() };
+            let mut session = Session { rule, ..Session::default() };
+            observe_readings(&mut session, &mut power, &[hid.clone()], &[], Poll::Full);
+            assert_eq!(power.saves, 0, "{selected}");
+        }
+        // A HID row without a verified address (failed GET_FEATURE) does not inherit the DSX
+        // selection; the percent display stays available.
+        let unverified = DeviceStatus { verified_id: None, ..hid.clone() };
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        observe_readings(&mut session, &mut power, &[unverified], &[], Poll::Full);
+        assert_eq!(power.saves, 0);
+        // Conflicting models claiming one address: no transfer in either direction.
+        let edge = DeviceStatus {
+            key: format!("ps:0df2:{}", crate::util::fnv1a(r"\\?\hid#vid_054c&pid_0df2&mi_03#ccc#{guid}")),
+            verified_id: crate::ps_id::id_of(0x0DF2, "58:10:31:BF:FC:ED"),
+            charging: true,
+            charge_reported: true,
+            connected: true,
+            percent: 30,
+            ..Default::default()
+        };
+        let mut session = Session { rule, ..Session::default() };
+        observe_readings(&mut session, &mut power, &[hid, edge], &[], Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+    }
+
+    #[test]
+    fn deselecting_equivalent_keys_restores_the_journal_once_and_keeps_the_switch() {
+        let (dsx, hid, _) = dualsense_rows();
+        let mut power = TestPower::new(2700, 0);
+        // Both equivalent keys are selected (saved at different times from different sources).
+        let rule = Rule { devices: [dsx.key.clone(), hid.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        observe_readings(&mut session, &mut power, &[hid.clone()], &[], Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        // The widget removes every equivalent key of this controller; the rule stays enabled.
+        let merged = HashMap::new();
+        let mut deselected = rule.clone();
+        deselected.devices.retain(|s| !matches_device(&merged, &[hid.clone()], &[], &hid.key, s));
+        assert!(deselected.devices.is_empty());
+        assert!(deselected.enabled);
+        session.configure(&mut power, deselected);
+        assert_eq!(power.first_plan(), (2700, 0));
+        assert_eq!(power.saves, 1); // the journal is restored exactly once
+        assert!(power.original.is_none());
+        assert_eq!(session.state(), State::Waiting);
     }
 
     #[test]

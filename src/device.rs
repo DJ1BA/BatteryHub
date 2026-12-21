@@ -153,6 +153,11 @@ pub struct DeviceStatus {
     /// One device keeps one tray entry when its reading moves between a vendor driver and the
     /// Bluetooth fallback; two devices with the same name have different containers and stay apart.
     pub bt_container: String,
+    /// Verified physical identity for the charging rule, distinct from the row/history key:
+    /// a Sony DualSense / DualSense Edge's model and confirmed address ("<pid hex>:<mac hex12>").
+    /// Set only from a proven fact (DSX's own MAC, or the controller's pairing-info report);
+    /// None for every other device and whenever the address could not be verified.
+    pub verified_id: Option<String>,
 }
 
 impl Default for DeviceStatus {
@@ -183,6 +188,7 @@ impl Default for DeviceStatus {
             vid: 0,
             hw: None,
             bt_container: String::new(),
+            verified_id: None,
         }
     }
 }

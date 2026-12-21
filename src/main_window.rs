@@ -1,6 +1,6 @@
 //! Device workspace, automation, application settings and support for the taskbar widget.
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -432,6 +432,7 @@ pub fn set_devices(devices: Vec<crate::device::DeviceStatus>) {
                 || s.devices.iter().zip(&devices).any(|(old, new)| {
                     old.charge_reported != new.charge_reported
                         || old.usb_charge_power != new.usb_charge_power
+                        || old.verified_id != new.verified_id
                         || crate::charge_sleep::Charge::from_reading(old) != crate::charge_sleep::Charge::from_reading(new)
                 }));
         if s.devices.len() != devices.len() || s.devices.iter().zip(&devices).any(|(old, new)| old.key != new.key) {
@@ -767,12 +768,17 @@ fn refresh_charge_rule() {
 /// Used to tell "waiting for charging data" apart from "waiting for charging to begin".
 fn selected_charge_confirmed(live: &[crate::device::DeviceStatus], rule: &crate::charge_sleep::Rule) -> bool {
     use crate::charge_sleep::Charge;
-    live.iter().filter(|d| rule.devices.contains(&d.key)).any(|d| {
-        matches!(Charge::from_reading(d), Charge::OnBattery | Charge::Charging | Charge::Full | Charge::ChargingWithoutLevel)
-    })
+    let merged = crate::settings::merged_targets(SETTINGS_KEY);
+    let ids = crate::ps_id::load();
+    live.iter()
+        .filter(|d| rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, live, &ids, &d.key, s)))
+        .any(|d| matches!(Charge::from_reading(d), Charge::OnBattery | Charge::Charging | Charge::Full | Charge::ChargingWithoutLevel))
 }
 
 fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge_sleep::Rule) -> Vec<ChargeRuleDevice> {
+    let merged = crate::settings::merged_targets(SETTINGS_KEY);
+    let ids = crate::ps_id::load();
+    let selected_here = |key: &str| rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, live, &ids, key, s));
     let mut rows: Vec<_> = live
         .iter()
         .filter(|d| !d.key.starts_with("demo:"))
@@ -790,10 +796,13 @@ fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge
                 None
             };
             let title = reason.map_or_else(|| d.name.clone(), |reason| format!("{} · {reason}", d.name));
-            ChargeRuleDevice { key: d.key.clone(), title, checked: rule.devices.contains(&d.key) }
+            ChargeRuleDevice { key: d.key.clone(), title, checked: selected_here(&d.key) }
         })
         .collect();
-    let offline: Vec<_> = rule.devices.iter().filter(|key| !rows.iter().any(|row| row.key.as_str() == key.as_str())).collect();
+    // A saved key whose controller is live under another source key is already marked there:
+    // no second, stale offline row for the same physical device.
+    let offline: Vec<_> =
+        rule.devices.iter().filter(|key| !rows.iter().any(|row| crate::charge_sleep::matches_device(&merged, live, &ids, &row.key, key))).collect();
     if !offline.is_empty() {
         let known: HashMap<_, _> = crate::settings::known(SETTINGS_KEY).into_iter().collect();
         rows.extend(offline.into_iter().map(|key| {
@@ -807,13 +816,32 @@ fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge
     rows
 }
 
+/// The saved keys that name one device: its own key and every equivalent one (the same
+/// controller under another source). Pure: unit-tested through the widget's row mechanism.
+fn charge_selection_of(
+    live: &[crate::device::DeviceStatus],
+    merged: &HashMap<String, String>,
+    ids: &[(String, String)],
+    devices: &BTreeSet<String>,
+    key: &str,
+) -> Vec<String> {
+    devices.iter().filter(|s| crate::charge_sleep::matches_device(merged, live, ids, key, s)).cloned().collect()
+}
+
 fn toggle_charge_device(index: usize) {
-    let Some(key) = STATE.with(|s| s.borrow().charge_rule_devices.get(index).map(|d| d.key.clone())) else { return };
+    let Some((key, checked)) = STATE.with(|s| s.borrow().charge_rule_devices.get(index).map(|d| (d.key.clone(), d.checked))) else { return };
     let mut rule = crate::charge_sleep::Rule::load();
     // Any real device can be selected, even one that only reports a percent: selection and applying
     // timers are independent. Removing the last device keeps the rule enabled (it waits for a new
-    // choice) and the session restores the original timers right away.
-    if !rule.devices.remove(&key) {
+    // choice) and the session restores the original timers right away. Unchecking removes this
+    // device's whole selection, including the equivalent keys of its other sources.
+    if checked {
+        let live = STATE.with(|s| s.borrow().devices.clone());
+        let merged = crate::settings::merged_targets(SETTINGS_KEY);
+        let ids = crate::ps_id::load();
+        let remove = charge_selection_of(&live, &merged, &ids, &rule.devices, &key);
+        rule.devices.retain(|s| !remove.contains(s));
+    } else {
         rule.devices.insert(key);
     }
     store_charge_rule(rule);

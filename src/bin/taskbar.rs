@@ -4879,13 +4879,8 @@ impl App {
             charge_sleep::Poll::Quick
         };
         let merged = &self.merged;
-        self.charge_sleep.observe(readings, poll, |key, selected| {
-            if merged.contains_key(selected) {
-                settings::resolve_merged(merged, key) == settings::resolve_merged(merged, selected)
-            } else {
-                key == selected || (merged.contains_key(key) && settings::resolve_merged(merged, key) == selected)
-            }
-        });
+        let ids = batteryhub::ps_id::load();
+        self.charge_sleep.observe(readings, poll, |key, selected| charge_sleep::matches_device(merged, readings, &ids, key, selected));
         batteryhub::main_window::set_charge_sleep_state(self.charge_sleep.state());
     }
 

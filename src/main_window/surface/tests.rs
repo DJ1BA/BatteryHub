@@ -192,6 +192,88 @@ fn charge_rule_compact_window_keeps_master_switch_and_rows_reachable() {
     assert!(layout.controls().any(|(action, _, _)| action == Action::ChargeDevice(2)));
 }
 
+/// One physical DualSense under its two real source keys (DSX by MAC, HID by path hash).
+fn dualsense_pair() -> (DeviceStatus, DeviceStatus) {
+    let id = crate::ps_id::id_of(0x0CE6, "58:10:31:BF:FC:ED").unwrap();
+    let dsx = DeviceStatus {
+        key: "ps:dsx:581031bffced".into(),
+        name: "DualSense".into(),
+        kind: DeviceKind::Gamepad,
+        via: "Bluetooth".into(),
+        source: "DSX".into(),
+        percent: 30,
+        connected: true,
+        verified_id: Some(id.clone()),
+        ..Default::default()
+    };
+    let hid = DeviceStatus {
+        key: format!("ps:0ce6:{}", crate::util::fnv1a(r"\\?\hid#vid_054c&pid_0ce6&mi_03#aaa#{guid}")),
+        name: "DualSense".into(),
+        kind: DeviceKind::Gamepad,
+        via: "USB cable".into(),
+        percent: 30,
+        charging: true,
+        charge_reported: true,
+        connected: true,
+        verified_id: Some(id),
+        ..Default::default()
+    };
+    (dsx, hid)
+}
+
+#[test]
+fn charge_rule_marks_the_same_controller_across_sources_without_a_stale_row() {
+    let (dsx, hid) = dualsense_pair();
+    // Saved on the DSX key while only the HID row is live: the HID row is checked and no
+    // second offline row appears for the same controller.
+    let rule = crate::charge_sleep::Rule { enabled: true, devices: [dsx.key.clone()].into(), ..Default::default() };
+    let rows = charge_device_rows(&[hid.clone()], &rule);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, hid.key);
+    assert!(rows[0].checked);
+    // Both equivalent keys saved: still one checked row, no offline duplicate.
+    let rule = crate::charge_sleep::Rule { enabled: true, devices: [dsx.key.clone(), hid.key.clone()].into(), ..Default::default() };
+    let rows = charge_device_rows(&[hid.clone()], &rule);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].checked);
+    // The other direction needs the persisted identity of the HID key (cold start, DSX only).
+    let ids = vec![(hid.key.clone(), hid.verified_id.clone().unwrap())];
+    let rule = crate::charge_sleep::Rule { enabled: true, devices: [hid.key.clone()].into(), ..Default::default() };
+    let merged = HashMap::new();
+    let checked = rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, &[dsx.clone()], &ids, &dsx.key, s));
+    assert!(checked);
+    let offline: Vec<_> = rule.devices.iter().filter(|key| !crate::charge_sleep::matches_device(&merged, &[dsx.clone()], &ids, &dsx.key, key)).collect();
+    assert!(offline.is_empty());
+    // Without proof the old HID key stays a separate offline row; the DSX row is not checked.
+    let rows = charge_device_rows(&[dsx.clone()], &rule);
+    assert_eq!(rows.len(), 2);
+    assert!(!rows[0].checked);
+    assert_eq!(rows[1].key, hid.key);
+    assert!(rows[1].checked);
+}
+
+#[test]
+fn unchecking_a_dualsense_row_removes_every_equivalent_saved_key() {
+    let (dsx, hid) = dualsense_pair();
+    let merged = HashMap::new();
+    let devices: std::collections::BTreeSet<String> = [dsx.key.clone(), hid.key.clone(), "rapoo:1417".into()].into();
+    // Unchecking the live HID row removes both of its keys, keeps the unrelated device.
+    let remove = charge_selection_of(&[hid.clone()], &merged, &[], &devices, &hid.key);
+    assert_eq!(remove.len(), 2);
+    assert!(remove.contains(&dsx.key) && remove.contains(&hid.key));
+    // Unchecking the DSX row does the same.
+    let remove = charge_selection_of(&[hid.clone()], &merged, &[], &devices, &dsx.key);
+    assert_eq!(remove.len(), 2);
+    // Offline equivalence through the persisted identity (no live row at all).
+    let ids = vec![(hid.key.clone(), hid.verified_id.clone().unwrap())];
+    let remove = charge_selection_of(&[], &merged, &ids, &devices, &dsx.key);
+    assert_eq!(remove.len(), 2);
+    // An old HID key with no proven link removes only itself.
+    let old: std::collections::BTreeSet<String> = ["ps:0ce6:999".into(), dsx.key.clone()].into();
+    let remove = charge_selection_of(&[], &merged, &[], &old, "ps:0ce6:999");
+    assert_eq!(remove, vec!["ps:0ce6:999".to_string()]);
+}
+
 #[test]
 fn clipping_keeps_hidden_page_controls_out_of_hit_testing() {
     let mut state = sample();

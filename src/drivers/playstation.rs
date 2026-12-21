@@ -15,10 +15,15 @@
 //! read-only DSX status interface (drivers::dsx, loopback UDP GetDSXStatus) is the fallback
 //! source: one row per gamepad labelled "Via DSX", the transport DSX confirms, no charging claim.
 //! Direct HID readings always win; the fixed virtual "full" is never used as a battery.
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::drivers::dsx;
 use crate::drivers::sdi::{self, DevSet};
 use crate::hid::{HidColl, HidDev};
+use crate::ps_id;
 use crate::util::{Deadline, clamp100, fnv1a, hex4};
 
 fn is_ds4(pid: u16) -> bool {
@@ -132,6 +137,75 @@ fn decode_report(pid: u16, bt: bool, r: &[u8]) -> Report {
             _ => Report::UnverifiedBattery(pct),
         }
     }
+}
+
+/// The controller's own address from the read-only pairing-info feature report (0x09, 20 bytes;
+/// Linux hid-playstation `DS_FEATURE_REPORT_PAIRING_INFO`, `dualsense_get_mac_address`). Bytes
+/// 1..7 carry the address in little-endian order (the kernel prints it reversed, `%pMR`); the
+/// canonical form is the reversed byte string. On Bluetooth the last four bytes are a CRC32
+/// over the first 16 bytes prefixed with seed 0xA3 (`ps_get_report` / `ps_check_crc32`); USB
+/// has no CRC. Any mismatch yields None and the battery reading stays usable. The paired host's
+/// address and virtual-controller data are never used. Pure: unit-tested.
+fn decode_mac_report(bt: bool, r: &[u8]) -> Option<String> {
+    if r.len() != 20 || r[0] != 0x09 {
+        return None;
+    }
+    if bt {
+        // Linux: crc32_le(0xFFFFFFFF, [0xA3] ++ r[..16]) then inverted = the IEEE CRC-32 of
+        // the seed-prefixed payload (install::crc32).
+        let mut prefixed = [0u8; 17];
+        prefixed[0] = 0xA3;
+        prefixed[1..].copy_from_slice(&r[..16]);
+        if crate::install::crc32(&prefixed) != u32::from_le_bytes(r[16..20].try_into().ok()?) {
+            return None;
+        }
+    }
+    let mac: String = r[1..7].iter().rev().map(|b| format!("{b:02x}")).collect();
+    dsx::canonical_mac(&mac)
+}
+
+/// Verified addresses per HID interface path. A successful read is reused while the interface is
+/// present; a failed one is retried at most once per MAC_RETRY. Entries are dropped on a full
+/// read when the interface disappeared, so a replugged (possibly different) controller is
+/// re-read. The request itself runs on the poll worker thread, never on the UI thread.
+struct MacEntry {
+    mac: Option<String>,
+    tried: Instant,
+}
+
+static MAC_CACHE: Mutex<Option<HashMap<String, MacEntry>>> = Mutex::new(None);
+const MAC_RETRY: Duration = Duration::from_secs(60);
+
+/// Some(Some(mac)) = a verified cache hit; Some(None) = a recent failure, do not retry yet;
+/// None = no recent attempt, a read is due. Pure: unit-tested.
+fn mac_cached(cache: &HashMap<String, MacEntry>, path: &str, now: Instant) -> Option<Option<String>> {
+    let e = cache.get(path)?;
+    if e.mac.is_some() || now.duration_since(e.tried) < MAC_RETRY { Some(e.mac.clone()) } else { None }
+}
+
+/// The verified canonical MAC of one physically confirmed DualSense / Edge collection, from the
+/// cache or one read-only GET_FEATURE 0x09. A successful verification is also persisted for the
+/// rule's cold start; a failure keeps the battery poll working and is retried later.
+fn controller_mac(d: &HidDev, c: &HidColl, bt: bool) -> Option<String> {
+    let now = Instant::now();
+    if let Ok(cache) = MAC_CACHE.lock()
+        && let Some(map) = cache.as_ref()
+    {
+        match mac_cached(map, &c.path, now) {
+            Some(mac) => return mac,
+            None => {}
+        }
+    }
+    let mac = d.get_feature_exact(0x09, 20).and_then(|r| decode_mac_report(bt, &r));
+    if let Ok(mut cache) = MAC_CACHE.lock() {
+        cache.get_or_insert_with(HashMap::new).insert(c.path.clone(), MacEntry { mac: mac.clone(), tried: now });
+    }
+    if let Some(m) = &mac
+        && let Some(id) = ps_id::id_of(c.pid, m)
+    {
+        ps_id::remember(&format!("ps:{}:{}", hex4(c.pid), fnv1a(&c.path)), &id);
+    }
+    mac
 }
 
 /// A physical Sony controller Windows shows (its PnP devnode is present) but whose HID interface
@@ -288,6 +362,7 @@ fn dsx_status(d: &dsx::DsxDevice, percent: i32, at: u64) -> DeviceStatus {
         connected: true,
         measured_at: Some(at),
         vid: 0x054C,
+        verified_id: ps_id::id_of(d.pid, &d.mac),
         ..Default::default()
     }
 }
@@ -298,7 +373,12 @@ fn dsx_status(d: &dsx::DsxDevice, percent: i32, at: u64) -> DeviceStatus {
 /// level; "No fresh data" after the hold expires while the controller is still present. Empty
 /// when every physical controller is readable directly or the setting is off. The query itself
 /// is rate-limited inside dsx::probe and reuses this poll cycle.
-fn dsx_fallback(direct: &std::collections::BTreeMap<u16, usize>, hidden: &[HiddenPhysical], virtuals: &[&HidColl]) -> (Vec<DeviceStatus>, Vec<u16>) {
+fn dsx_fallback(
+    direct: &std::collections::BTreeMap<u16, usize>,
+    hidden: &[HiddenPhysical],
+    virtuals: &[&HidColl],
+    direct_ids: &[(u16, String)],
+) -> (Vec<DeviceStatus>, Vec<u16>) {
     let mut out: Vec<DeviceStatus> = Vec::new();
     let mut covered: Vec<u16> = Vec::new();
     if (hidden.is_empty() && virtuals.is_empty()) || !dsx::enabled() {
@@ -311,7 +391,7 @@ fn dsx_fallback(direct: &std::collections::BTreeMap<u16, usize>, hidden: &[Hidde
     let count = |pid: u16| direct.get(&pid).copied().unwrap_or(0);
     match &probe {
         dsx::Probe::Ok(devs) => {
-            for d in dsx::fallback_rows(devs, count, &hidden_pairs) {
+            for d in dsx::fallback_rows(devs, count, &hidden_pairs, direct_ids) {
                 match d.battery {
                     Some(p) => out.push(dsx_status(&d, p, now)),
                     None => {
@@ -336,7 +416,7 @@ fn dsx_fallback(direct: &std::collections::BTreeMap<u16, usize>, hidden: &[Hidde
             // DSX closed or silent: keep the last confirmed measurement with its original time
             // while it is recent enough and the controller is still present.
             let devs: Vec<dsx::DsxDevice> = last.iter().map(|(d, _)| d.clone()).collect();
-            for d in dsx::fallback_rows(&devs, count, &hidden_pairs) {
+            for d in dsx::fallback_rows(&devs, count, &hidden_pairs, direct_ids) {
                 if let Some((p, link, at)) = dsx::held(&last, now, &d.mac, d.index) {
                     let mut d = d.clone();
                     d.link = link.or(d.link);
@@ -353,7 +433,8 @@ fn dsx_fallback(direct: &std::collections::BTreeMap<u16, usize>, hidden: &[Hidde
         if covered.contains(&h.pid) || virtuals.iter().any(|c| c.pid == h.pid) {
             continue;
         }
-        let key = last.iter().find(|(d, _)| d.pid == h.pid).map(|(d, _)| dsx::row_key(d)).unwrap_or_else(|| format!("ps:hidden:{}", fnv1a(&h.instance)));
+        let dsx_dev = last.iter().find(|(d, _)| d.pid == h.pid).map(|(d, _)| d);
+        let key = dsx_dev.map(dsx::row_key).unwrap_or_else(|| format!("ps:hidden:{}", fnv1a(&h.instance)));
         out.push(DeviceStatus {
             key,
             name: model_name(h.pid).into(),
@@ -364,6 +445,7 @@ fn dsx_fallback(direct: &std::collections::BTreeMap<u16, usize>, hidden: &[Hidde
             level_text: crate::i18n::tr("No fresh data"),
             connected: true,
             vid: 0x054C,
+            verified_id: dsx_dev.and_then(|d| ps_id::id_of(d.pid, &d.mac)),
             ..Default::default()
         });
         covered.push(h.pid);
@@ -378,9 +460,17 @@ pub fn poll(ctx: &mut PollContext) {
     let physical_pids: Vec<u16> = colls.iter().zip(&sources).filter(|(_, s)| **s != Source::Virtual).map(|(c, _)| c.pid).collect();
     let opened: Vec<String> = ctx.colls.iter().map(|c| c.path.clone()).collect();
     let hidden = hidden_physical(&opened);
+    // A gone interface invalidates its cached address (a replug may be a different controller).
+    // Quick reads see only a subset of the collections, so they never prune.
+    if !ctx.quick
+        && let Ok(mut cache) = MAC_CACHE.lock()
+    {
+        cache.get_or_insert_with(HashMap::new).retain(|path, _| ctx.colls.iter().any(|c| &c.path == path));
+    }
     // Direct physical reads first; the virtual no-data rows wait until the DSX fallback is
     // decided, so one gamepad keeps exactly one row.
     let mut direct: std::collections::BTreeMap<u16, usize> = std::collections::BTreeMap::new();
+    let mut direct_ids: Vec<(u16, String)> = Vec::new();
     let mut virtuals: Vec<&HidColl> = Vec::new();
     for (c, src) in colls.iter().zip(&sources) {
         let bt = match plan(*src, c.pid, c.in_len(), &physical_pids) {
@@ -405,13 +495,27 @@ pub fn poll(ctx: &mut PollContext) {
                 Report::Battery(p, ch, fu) => {
                     (pct, charging, full, charge_reported) = (p, ch, fu, true);
                 }
-                Report::UnverifiedBattery(p) => { pct = p; break; }
+                Report::UnverifiedBattery(p) => {
+                    pct = p;
+                    break;
+                }
                 Report::NoController => break, // wireless adapter without a controller
                 Report::Other => {}
             }
         }
         if pct < 0 {
             continue; // silent device: the widget keeps the last known value / marks it asleep
+        }
+        // The controller's own address, requested only for a physically confirmed DualSense /
+        // Edge (never a virtual or unconfirmed one) and only once per interface while it stays
+        // present. A failed read leaves the battery reading and the rule's key matching intact.
+        let mut verified = None;
+        if is_dualsense(c.pid)
+            && matches!(src, Source::Usb | Source::Bluetooth)
+            && let Some(m) = controller_mac(&d, c, bt)
+        {
+            direct_ids.push((c.pid, m.clone()));
+            verified = ps_id::id_of(c.pid, &m);
         }
         let via = if bt {
             "Bluetooth"
@@ -432,6 +536,7 @@ pub fn poll(ctx: &mut PollContext) {
             full,
             vid: 0x054C,
             hw: Some((c.vid, c.pid)),
+            verified_id: verified,
             ..Default::default()
         };
         ctx.out.push(s);
@@ -442,7 +547,7 @@ pub fn poll(ctx: &mut PollContext) {
     // hidden or only the virtual one is visible. It never enables or reconfigures DSX. A quick
     // read sees only selected receivers, so the fallback (which needs the full direct-read
     // picture to keep one row per gamepad) runs on full reads only.
-    let (rows, covered) = if ctx.quick { (Vec::new(), Vec::new()) } else { dsx_fallback(&direct, &hidden, &virtuals) };
+    let (rows, covered) = if ctx.quick { (Vec::new(), Vec::new()) } else { dsx_fallback(&direct, &hidden, &virtuals, &direct_ids) };
     for pid in &covered {
         ctx.claim(0x054C, *pid);
     }
@@ -657,10 +762,69 @@ mod tests {
     }
 
     #[test]
+    fn mac_report_yields_the_reversed_controller_address_only_when_the_frame_is_valid() {
+        // Captured layout: report 0x09, 20 bytes, the address little-endian at bytes 1..7
+        // (58:10:31:BF:FC:ED on the wire as ED FC BF 31 10 58), CRC32 seed 0xA3 on Bluetooth.
+        let usb: Vec<u8> = [0x09, 0xED, 0xFC, 0xBF, 0x31, 0x10, 0x58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into();
+        assert_eq!(decode_mac_report(false, &usb).as_deref(), Some("581031bffced"));
+        // USB does not check the trailing bytes (Linux ps_get_report: CRC only on Bluetooth).
+        let bt: Vec<u8> = [0x09, 0xED, 0xFC, 0xBF, 0x31, 0x10, 0x58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3A, 0x32, 0xA5, 0x6B].into();
+        assert_eq!(decode_mac_report(true, &bt).as_deref(), Some("581031bffced"));
+        // A corrupted Bluetooth CRC is not a verified address.
+        let mut bad_crc = bt.clone();
+        bad_crc[19] ^= 0xFF;
+        assert_eq!(decode_mac_report(true, &bad_crc), None);
+        // The same frame without a CRC would be valid on USB; on Bluetooth it is not.
+        let mut no_crc = bt.clone();
+        no_crc[16..20].fill(0);
+        assert_eq!(decode_mac_report(false, &no_crc).as_deref(), Some("581031bffced"));
+        assert_eq!(decode_mac_report(true, &no_crc), None);
+        // Wrong report id, short or long frames are never decoded.
+        assert_eq!(decode_mac_report(false, &usb[..19]), None);
+        assert_eq!(decode_mac_report(false, &[usb.clone(), vec![0]].concat()), None);
+        let mut wrong_id = usb.clone();
+        wrong_id[0] = 0x05;
+        assert_eq!(decode_mac_report(false, &wrong_id), None);
+        assert_eq!(decode_mac_report(false, &[]), None);
+        // All-zero and all-FF addresses are rejected (both transports).
+        for fill in [0x00u8, 0xFF] {
+            let mut r = usb.clone();
+            r[1..7].fill(fill);
+            assert_eq!(decode_mac_report(false, &r), None);
+        }
+        // The Edge uses the same report; the model is decided by the caller's PID.
+        assert_eq!(decode_mac_report(false, &usb).as_deref(), Some("581031bffced"));
+    }
+
+    #[test]
+    fn mac_cache_reuses_a_verified_address_and_limits_retries() {
+        let t0 = Instant::now();
+        let mut cache = HashMap::new();
+        let path = r"\\?\hid#vid_054c&pid_0ce6&mi_03#aaa#{guid}";
+        // Never attempted: a read is due.
+        assert_eq!(mac_cached(&cache, path, t0), None);
+        // A verified address is reused without another request, however much time passes.
+        cache.insert(path.into(), MacEntry { mac: Some("581031bffced".into()), tried: t0 });
+        assert_eq!(mac_cached(&cache, path, t0 + MAC_RETRY * 10), Some(Some("581031bffced".to_string())));
+        // A failure is not retried within the interval, then a read is due again.
+        cache.insert(path.into(), MacEntry { mac: None, tried: t0 });
+        assert_eq!(mac_cached(&cache, path, t0 + MAC_RETRY - Duration::from_secs(1)), Some(None));
+        assert_eq!(mac_cached(&cache, path, t0 + MAC_RETRY), None);
+        // Another interface is independent.
+        assert_eq!(mac_cached(&cache, "other", t0), None);
+    }
+
+    #[test]
     fn dsx_row_is_labelled_confirmed_and_never_claims_charging() {
         let d = dsx::DsxDevice { index: 0, mac: "58:10:31:BF:FC:ED".into(), pid: 0x0CE6, link: Some(dsx::Link::Bluetooth), battery: Some(40) };
         let s = dsx_status(&d, 40, 1000);
         assert_eq!(s.key, "ps:dsx:581031bffced");
+        assert_eq!(s.verified_id.as_deref(), Some("0ce6:581031bffced"));
+        // No valid address or another model: no verified identity, the row stays selectable.
+        assert_eq!(dsx_status(&dsx::DsxDevice { mac: String::new(), ..d.clone() }, 40, 1000).verified_id, None);
+        assert_eq!(dsx_status(&dsx::DsxDevice { mac: "XX".into(), ..d.clone() }, 40, 1000).verified_id, None);
+        assert_eq!(dsx_status(&dsx::DsxDevice { pid: 0x09CC, ..d.clone() }, 40, 1000).verified_id, None);
+        assert_eq!(dsx_status(&dsx::DsxDevice { pid: 0x0DF2, ..d.clone() }, 40, 1000).verified_id.as_deref(), Some("0df2:581031bffced"));
         assert_eq!(s.name, "DualSense");
         assert_eq!(s.via, "Bluetooth"); // the transport DSX itself confirms
         assert_eq!(s.source, "DSX");
