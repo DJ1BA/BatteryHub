@@ -4,16 +4,18 @@ English · [Русский](README.ru.md)
 
 BatteryHub shows battery levels for wireless devices on the Windows taskbar. Supported devices can report battery levels over Bluetooth, a 2.4 GHz USB receiver, or a cable. Available features depend on the model and connection.
 
-**[Download for Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [1.2.1 source archive](https://github.com/DJ1BA/BatteryHub/releases/download/v1.2.1/BatteryHub-Source-v1.2.1.zip) · [Website](https://dj1ba.github.io/BatteryHub/) · [Device compatibility](docs/COMPATIBILITY.md#english)
+This source tree is the **1.2.3** local candidate build. Its installer (`BatteryHub-Taskbar-Setup-v1.2.3.exe`), standalone EXE and source archive (`BatteryHub-Source-v1.2.3.zip`) are produced locally by `build-candidate.ps1`; the public GitHub releases carry the published versions.
+
+**[Download for Windows](https://github.com/DJ1BA/BatteryHub/releases/latest)** · [Website](https://dj1ba.github.io/BatteryHub/) · [Device compatibility](docs/COMPATIBILITY.md#english)
 
 ## Install
 
-1. Download **BatteryHub-Taskbar-Setup** from **Assets** in the [latest release](https://github.com/DJ1BA/BatteryHub/releases/latest). Release 1.2.1 also includes **BatteryHub-Source-v1.2.1.zip**, the source archive for that build.
-2. To verify the installer, run `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.2.1.exe -Algorithm SHA256` in PowerShell and compare the result with **SHA256SUMS.txt** from the release.
+1. Download **BatteryHub-Taskbar-Setup** from **Assets** in the [latest release](https://github.com/DJ1BA/BatteryHub/releases/latest). The 1.2.3 local build also produces **BatteryHub-Source-v1.2.3.zip**, the exact source archive for that build.
+2. To verify the installer, run `Get-FileHash .\BatteryHub-Taskbar-Setup-v1.2.3.exe -Algorithm SHA256` in PowerShell and compare the result with **SHA256SUMS.txt** from the release.
 3. Run the installer. On a first install, choose **Application language** or keep **Like Windows**. BatteryHub installs for the current Windows user. An update keeps the existing language.
 4. Connect your device and open BatteryHub from the taskbar. Use **Help → Search devices** to scan manually. To uninstall, use **Windows Settings → Apps → Installed apps**.
 
-The build is for Windows 10 and 11 on x64. Install updates manually from **Releases**. The 1.2.1 installer is unsigned. See [what a Microsoft Defender SmartScreen warning means](docs/DOWNLOAD-AND-SIGNING.md#english).
+The build is for Windows 10 and 11 on x64. Install updates manually from **Releases**. The 1.2.3 installer is unsigned. See [what a Microsoft Defender SmartScreen warning means](docs/DOWNLOAD-AND-SIGNING.md#english).
 
 ## Where to find things
 
