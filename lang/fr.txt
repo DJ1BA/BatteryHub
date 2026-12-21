@@ -587,3 +587,5 @@ Could not save this widget setting. = Impossible d’enregistrer ce réglage du 
 Applies to AC power while any selected device is charging. = S’applique sur secteur pendant la recharge d’au moins un appareil sélectionné.
 Select one or more devices. = Sélectionnez un ou plusieurs appareils.
 Charging status unavailable = État de charge indisponible
+DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX indique le niveau mais pas la charge. HidHide masque la manette physique à BatteryHub. Pour afficher l'état de charge, autorisez BatteryHub dans la liste des applications de HidHide afin qu'il lise la manette directement (vos réglages DSX restent inchangés), puis vérifiez à nouveau.
+DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX indique le niveau mais pas la charge. Connectez la manette pour que BatteryHub puisse la lire directement et afficher l'état de charge.

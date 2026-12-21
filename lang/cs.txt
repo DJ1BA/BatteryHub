@@ -587,3 +587,5 @@ Could not save this widget setting. = Toto nastavení widgetu se nepodařilo ulo
 Applies to AC power while any selected device is charging. = Platí při napájení ze sítě, dokud se nabíjí alespoň jedno vybrané zařízení.
 Select one or more devices. = Vyberte jedno nebo více zařízení.
 Charging status unavailable = Stav nabíjení není dostupný
+DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX hlásí úroveň, ale ne nabíjení. HidHide skrývá fyzický ovladač před BatteryHub. Pro zobrazení stavu nabíjení povolte BatteryHub v seznamu aplikací HidHide, aby mohl číst ovladač přímo (nastavení DSX zůstane beze změny), poté zkontrolujte znovu.
+DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX hlásí úroveň, ale ne nabíjení. Připojte ovladač tak, aby jej BatteryHub mohl číst přímo a zobrazit stav nabíjení.

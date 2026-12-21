@@ -587,3 +587,5 @@ Could not save this widget setting. = Det gick inte att spara den här widgetins
 Applies to AC power while any selected device is charging. = Gäller med nätström när minst en vald enhet laddas.
 Select one or more devices. = Välj en eller flera enheter.
 Charging status unavailable = Laddningsstatus är inte tillgänglig
+DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX rapporterar nivån men inte laddningen. HidHide döljer den fysiska handkontrollen för BatteryHub. För att visa laddningsstatus, tillåt BatteryHub i HidHides applista så att det kan läsa handkontrollen direkt (dina DSX-inställningar ändras inte), kontrollera sedan igen.
+DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX rapporterar nivån men inte laddningen. Anslut handkontrollen så att BatteryHub kan läsa den direkt för att visa laddningsstatus.

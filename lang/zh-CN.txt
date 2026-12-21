@@ -587,3 +587,5 @@ Could not save this widget setting. = 无法保存此小组件设置。
 Applies to AC power while any selected device is charging. = 电脑接通交流电源且至少一台所选设备正在充电时生效。
 Select one or more devices. = 选择一台或多台设备。
 Charging status unavailable = 充电状态不可用
+DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX 只报告电量，不报告充电状态。HidHide 向 BatteryHub 隐藏了物理手柄。要显示充电状态，请在 HidHide 的应用列表中允许 BatteryHub，使其能直接读取手柄（DSX 设置保持不变），然后再次检查。
+DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX 只报告电量，不报告充电状态。请连接手柄，使 BatteryHub 能直接读取以显示充电状态。

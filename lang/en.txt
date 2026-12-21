@@ -588,3 +588,5 @@ Could not save this widget setting. = Could not save this widget setting.
 Applies to AC power while any selected device is charging. = Applies to AC power while any selected device is charging.
 Select one or more devices. = Select one or more devices.
 Charging status unavailable = Charging status unavailable
+DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again. = DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again.
+DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status. = DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status.

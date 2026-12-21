@@ -384,6 +384,23 @@ pub(super) fn build(p: &mut surface::Page<'_>, page: &DevicePage) {
     }
 }
 
+/// Why a DSX-backed gamepad shows a level but no charging state, and the practical way to get it.
+/// DSX's read-only GetDSXStatus reports the battery level and transport but no charging flag (it is
+/// the only read-only instruction; verified against the installed DSX 3.2 and the official Mod
+/// System documentation). The charging state comes from a direct physical HID read, which HidHide
+/// can hide from BatteryHub. Naming the cause and the exact user step keeps the rule honest: the
+/// percent stays, no charging is invented, and the device stays selectable.
+fn dsx_charge_limitation(device: &DeviceStatus) -> Option<String> {
+    if device.kind != DeviceKind::Gamepad || device.source != "DSX" || device.percent < 0 || device.charge_reported {
+        return None;
+    }
+    Some(if crate::drivers::playstation::hidhide_installed() {
+        tr("DSX reports the level but not charging. HidHide hides the physical controller from BatteryHub. To show charging status, allow BatteryHub in HidHide's application list so it can read the controller directly (your DSX settings stay unchanged), then check again.")
+    } else {
+        tr("DSX reports the level but not charging. Connect the controller so BatteryHub can read it directly to show charging status.")
+    })
+}
+
 fn measurement(device: &DeviceStatus) -> String {
     if let Some(at) = device.measured_at {
         let elapsed = crate::dashboard::fmt_ago(at, crate::history::now_secs());
@@ -450,6 +467,9 @@ fn diagnostics(p: &mut surface::Page<'_>, device: &DeviceStatus) {
             p.note(measurement(device));
         }
         p.note(hint);
+        if let Some(limitation) = dsx_charge_limitation(device) {
+            p.note(limitation);
+        }
         let mut actions = Vec::new();
         if device.kind == DeviceKind::Gamepad {
             actions.push((DSX, "DSX".into(), step == NextStep::DSX));
@@ -493,5 +513,19 @@ mod tests {
         assert_eq!(next_step(&d), NextStep::Wake);
         d.connected = false;
         assert_eq!(next_step(&d), NextStep::Find);
+    }
+
+    #[test]
+    fn dsx_charging_limitation_names_the_cause_only_when_relevant() {
+        // The user's scenario: a DSX-backed DualSense with a level but no confirmed charging state.
+        let dsx = DeviceStatus { kind: DeviceKind::Gamepad, percent: 90, connected: true, source: "DSX".into(), ..Default::default() };
+        assert!(dsx_charge_limitation(&dsx).is_some());
+        // A confirmed charging state needs no explanation.
+        assert!(dsx_charge_limitation(&DeviceStatus { charge_reported: true, ..dsx.clone() }).is_none());
+        // No level: the existing "no data" hint covers it, not this note.
+        assert!(dsx_charge_limitation(&DeviceStatus { percent: -1, ..dsx.clone() }).is_none());
+        // Not a DSX row, or not a gamepad: irrelevant.
+        assert!(dsx_charge_limitation(&DeviceStatus { source: String::new(), ..dsx.clone() }).is_none());
+        assert!(dsx_charge_limitation(&DeviceStatus { kind: DeviceKind::Mouse, ..dsx }).is_none());
     }
 }

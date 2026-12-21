@@ -922,4 +922,90 @@ mod tests {
         let mut h = crate::history::History::default();
         assert!(!h.record(&s.key, 1000, s.percent, s.charging, s.full, 600));
     }
+
+    // ---- priority defect (section 0): the DSX <-> physical HID charging boundary --------------
+    // These go through the raw input report -> decode_report -> DeviceStatus -> Charge::from_reading,
+    // never a hand-set flag in the final model.
+
+    /// A direct physical HID row built exactly as poll builds it from one decoded input report.
+    fn direct_row(pid: u16, bt: bool, b: u8) -> DeviceStatus {
+        let (id, len, at) = if is_ds4(pid) {
+            if bt { (0x11, 78, 32) } else { (0x01, 64, 30) }
+        } else if bt { (0x31, 78, 54) } else { (0x01, 64, 53) };
+        let (percent, charging, full, charge_reported) = match decode_report(pid, bt, &report(id, len, at, b)) {
+            Report::Battery(p, ch, fu) => (p, ch, fu, true),
+            Report::UnverifiedBattery(p) => (p, false, false, false),
+            _ => (-1, false, false, false),
+        };
+        DeviceStatus {
+            key: format!("ps:{}:{}", hex4(pid), fnv1a(if bt { "bt-iface" } else { "usb-iface" })),
+            name: model_name(pid).into(),
+            kind: DeviceKind::Gamepad,
+            via: if bt { "Bluetooth" } else { "USB cable" }.into(),
+            percent,
+            charging,
+            full,
+            charge_reported,
+            connected: true,
+            vid: 0x054C,
+            hw: Some((0x054C, pid)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn confirmed_physical_charging_drives_the_rule_and_dsx_alone_never_does() {
+        use crate::charge_sleep::Charge;
+        let mac = "58:10:31:BF:FC:ED";
+        // (1) A physical DualSense over USB, charging (raw state 1): a confirmed charging row that
+        // the rule sees as Charging. DSX reports the same controller at 90% USB; the proven direct
+        // match keeps exactly one row (no DSX duplicate of the readable controller).
+        let phys = direct_row(0x0CE6, false, 0x19);
+        assert!(phys.charge_reported && phys.charging);
+        assert_eq!(Charge::from_reading(&phys), Charge::Charging);
+        let dsx_dev = dsx::DsxDevice { index: 0, mac: mac.into(), pid: 0x0CE6, link: Some(dsx::Link::Usb), battery: Some(90) };
+        let rows = dsx::fallback_rows(&[dsx_dev.clone()], |_| 1, &[], &[(0x0CE6, dsx::canonical_mac(mac).unwrap())]);
+        assert!(rows.is_empty());
+        // (2) The same controller on battery (raw state 0): confirmed, not charging, no trigger.
+        let on_batt = direct_row(0x0CE6, false, 0x09);
+        assert!(on_batt.charge_reported && !on_batt.charging);
+        assert_eq!(Charge::from_reading(&on_batt), Charge::OnBattery);
+        // (3) DSX alone (the hidden-controller case from the user's screenshot): a level but no
+        // charging flag -> Unknown; the rule never fires from it, even at 100% or over USB.
+        let dsx_row = dsx_status(&dsx_dev, 90, 1000);
+        assert!(!dsx_row.charge_reported && !dsx_row.charging && !dsx_row.full);
+        assert_eq!(Charge::from_reading(&dsx_row), Charge::Unknown);
+        assert_eq!(Charge::from_reading(&dsx_status(&dsx_dev, 100, 1000)), Charge::Unknown);
+        // A virtual controller never claims charging; a held DSX measurement is not fresh charging.
+        let c = coll(0x0CE6, r"\\?\hid#vid_054c&pid_0ce6&mi_03#virt#{guid}", 64);
+        let virt = no_data(&c, None);
+        assert!(!virt.charge_reported && !virt.charging);
+        assert_eq!(Charge::from_reading(&virt), Charge::Unknown);
+        let held = DeviceStatus { measurement_held: true, ..dsx_row };
+        assert_eq!(Charge::from_reading(&held), Charge::Unknown);
+    }
+
+    #[test]
+    fn cable_full_and_unknown_transitions_follow_the_raw_state() {
+        use crate::charge_sleep::Charge;
+        // Unplugged (state 0) -> on battery; plugged charging (state 1) -> charging; full (state 2
+        // at level 10) -> Full, not charging; an unknown state (0xA) keeps the level, confirms nothing.
+        assert_eq!(Charge::from_reading(&direct_row(0x0CE6, false, 0x09)), Charge::OnBattery);
+        assert_eq!(Charge::from_reading(&direct_row(0x0CE6, false, 0x19)), Charge::Charging);
+        let full = direct_row(0x0CE6, false, 0x2A);
+        assert!(full.full && !full.charging);
+        assert_eq!(Charge::from_reading(&full), Charge::Full);
+        let unverified = direct_row(0x0CE6, false, 0xA9);
+        assert!(!unverified.charge_reported && unverified.percent >= 0);
+        assert_eq!(Charge::from_reading(&unverified), Charge::Unknown);
+        // Bluetooth charging and full use the same state bits.
+        assert_eq!(Charge::from_reading(&direct_row(0x0CE6, true, 0x13)), Charge::Charging);
+        assert_eq!(Charge::from_reading(&direct_row(0x0CE6, true, 0x2A)), Charge::Full);
+        // Two identical controllers (USB + BT interfaces) keep distinct keys and independent states.
+        let usb = direct_row(0x0CE6, false, 0x19);
+        let bt = direct_row(0x0CE6, true, 0x03);
+        assert_ne!(usb.key, bt.key);
+        assert_eq!(Charge::from_reading(&usb), Charge::Charging);
+        assert_eq!(Charge::from_reading(&bt), Charge::OnBattery);
+    }
 }
