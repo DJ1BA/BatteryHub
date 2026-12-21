@@ -164,6 +164,24 @@ fn decode_mac_report(bt: bool, r: &[u8]) -> Option<String> {
     dsx::canonical_mac(&mac)
 }
 
+/// One read-only GET_FEATURE 0x09 (pairing info). HidD_GetFeature requires a buffer of
+/// HIDP_CAPS.FeatureReportByteLength — the collection's largest feature report, which on a
+/// DualSense is longer than the 20-byte pairing report — so the request is sized by the
+/// collection, not by the report. Only the first 20 bytes are the frame; the tail is Windows
+/// padding and takes no part in the id / length / address / CRC checks. `get` is the API call.
+/// Pure apart from `get`: unit-tested through the collection's feature length.
+fn pairing_info(feat_len: usize, bt: bool, get: impl FnOnce(&mut [u8]) -> bool) -> Option<String> {
+    if feat_len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; feat_len];
+    buf[0] = 0x09;
+    if !get(&mut buf) {
+        return None;
+    }
+    decode_mac_report(bt, buf.get(..20)?)
+}
+
 /// Verified addresses per HID interface path. A successful read is reused while the interface is
 /// present; a failed one is retried at most once per MAC_RETRY. Entries are dropped on a full
 /// read when the interface disappeared, so a replugged (possibly different) controller is
@@ -196,7 +214,7 @@ fn controller_mac(d: &HidDev, c: &HidColl, bt: bool) -> Option<String> {
             None => {}
         }
     }
-    let mac = d.get_feature_exact(0x09, 20).and_then(|r| decode_mac_report(bt, &r));
+    let mac = pairing_info(c.feat_len() as usize, bt, |buf| d.get_feature_raw(buf));
     if let Ok(mut cache) = MAC_CACHE.lock() {
         cache.get_or_insert_with(HashMap::new).insert(c.path.clone(), MacEntry { mac: mac.clone(), tried: now });
     }
@@ -794,6 +812,48 @@ mod tests {
         }
         // The Edge uses the same report; the model is decided by the caller's PID.
         assert_eq!(decode_mac_report(false, &usb).as_deref(), Some("581031bffced"));
+    }
+
+    #[test]
+    fn pairing_request_is_sized_by_the_collection_and_keeps_the_battery_on_error() {
+        // A DualSense collection publishes 64-byte feature reports (e.g. firmware info 0x20); the
+        // pairing report 0x09 is only 20 bytes. HidD_GetFeature must receive the full collection
+        // buffer (HIDP_CAPS.FeatureReportByteLength), not the 20-byte payload.
+        let mut c = coll(0x0CE6, r"\\?\hid#vid_054c&pid_0ce6&mi_03#aaa#{guid}", 64);
+        c.feature_len = 64;
+        let (feat_len, pid) = (c.feat_len() as usize, c.pid);
+        let usb: [u8; 20] = [0x09, 0xED, 0xFC, 0xBF, 0x31, 0x10, 0x58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let bt: [u8; 20] = [0x09, 0xED, 0xFC, 0xBF, 0x31, 0x10, 0x58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3A, 0x32, 0xA5, 0x6B];
+        // The API writes the frame into the first 20 bytes and leaves non-zero padding behind: the
+        // request must be the collection's size, and the padding must not join the frame checks.
+        let api = |frame: [u8; 20]| {
+            move |buf: &mut [u8]| {
+                assert_eq!(buf.len(), feat_len);
+                assert_eq!(buf[0], 0x09);
+                buf.fill(0xFF);
+                buf[..20].copy_from_slice(&frame);
+                true
+            }
+        };
+        assert_eq!(pairing_info(feat_len, false, api(usb)).as_deref(), Some("581031bffced"));
+        assert_eq!(pairing_info(feat_len, true, api(bt)).as_deref(), Some("581031bffced"));
+        // A corrupted Bluetooth CRC is not a verified address.
+        let mut bad_crc = bt;
+        bad_crc[19] ^= 0xFF;
+        assert_eq!(pairing_info(feat_len, true, api(bad_crc)), None);
+        // A collection whose feature buffer is shorter than the frame cannot carry it.
+        assert_eq!(pairing_info(16, false, |buf| { buf.fill(0xFF); buf[..16].copy_from_slice(&usb[..16]); true }), None);
+        // A failed API call invents no address; a zero feature length asks nothing.
+        assert_eq!(pairing_info(feat_len, false, |_| false), None);
+        assert_eq!(pairing_info(0, false, |_| true), None);
+        // The battery is decoded before identification and survives its failure: the row keeps
+        // its percent / charging and simply has no verified identity (poll attaches one only on
+        // a successful read).
+        let battery = decode_report(pid, false, &report(0x01, 64, 53, 0x16));
+        assert_eq!(battery, Report::Battery(65, true, false));
+        let verified = pairing_info(feat_len, false, |_| false).and_then(|m| ps_id::id_of(pid, &m));
+        assert_eq!(verified, None);
+        assert_eq!(battery, Report::Battery(65, true, false));
     }
 
     #[test]

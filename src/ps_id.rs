@@ -37,7 +37,7 @@ pub fn key_mac(key: &str) -> Option<String> {
 
 /// Splits a stored identity into (pid, canonical MAC); None when it is not a valid one.
 /// The PID is exactly the four hex digits `id_of` writes, so equal devices compare equal.
-fn parse_id(id: &str) -> Option<(u16, &str)> {
+pub(crate) fn parse_id(id: &str) -> Option<(u16, &str)> {
     let (pid, mac) = id.split_once(':')?;
     if pid.len() != 4 {
         return None;
@@ -48,14 +48,14 @@ fn parse_id(id: &str) -> Option<(u16, &str)> {
 }
 
 /// What one key (a live row or a saved selection) proves about its physical controller.
-enum Claim {
+pub(crate) enum Claim {
     /// Model and confirmed address.
     Id(String),
     /// A DSX key's address without a model (the key carries no PID).
     Mac(String),
 }
 
-fn claim_of(readings: &[DeviceStatus], ids: &[(String, String)], key: &str) -> Option<Claim> {
+pub(crate) fn claim_of(readings: &[DeviceStatus], ids: &[(String, String)], key: &str) -> Option<Claim> {
     if let Some(row) = readings.iter().find(|r| r.key == key) {
         // A live row speaks for itself: an unverified current reading is not backed by an old
         // persisted identity, because the interface may now belong to another controller.
@@ -76,10 +76,17 @@ pub fn same_device(readings: &[DeviceStatus], ids: &[(String, String)], a: &str,
         return true;
     }
     let (Some(x), Some(y)) = (claim_of(readings, ids, a), claim_of(readings, ids, b)) else { return false };
-    match (x, y) {
+    claims_match(readings, &x, &y)
+}
+
+/// Whether two identity claims name one physical controller. Two confirmed identities match only
+/// when equal; a model-less DSX address matches a confirmed identity only while no live reading
+/// attributes that address to a different model. Conflicting claims never match.
+pub(crate) fn claims_match(readings: &[DeviceStatus], a: &Claim, b: &Claim) -> bool {
+    match (a, b) {
         (Claim::Id(x), Claim::Id(y)) => x == y,
         (Claim::Id(id), Claim::Mac(mac)) | (Claim::Mac(mac), Claim::Id(id)) => {
-            let Some((pid, m)) = parse_id(&id) else { return false };
+            let Some((pid, m)) = parse_id(id) else { return false };
             m == mac && !readings.iter().any(|r| r.verified_id.as_deref().and_then(parse_id).is_some_and(|(p, m2)| m2 == mac && p != pid))
         }
         (Claim::Mac(x), Claim::Mac(y)) => x == y,
@@ -135,7 +142,7 @@ pub fn remember(key: &str, id: &str) {
     }
 }
 
-fn encode(ids: &[(String, String)]) -> String {
+pub(crate) fn encode(ids: &[(String, String)]) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for (k, v) in ids {
@@ -144,7 +151,7 @@ fn encode(ids: &[(String, String)]) -> String {
     out
 }
 
-fn decode(mut value: &str) -> Option<Vec<(String, String)>> {
+pub(crate) fn decode(mut value: &str) -> Option<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
     while !value.is_empty() {
         let (len, rest) = value.split_once(':')?;

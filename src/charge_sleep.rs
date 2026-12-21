@@ -1,6 +1,7 @@
 //! Temporary AC sleep timers, driven by fresh device power reports.
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HLOCAL, LocalFree, WIN32_ERROR};
 use windows::Win32::System::Power::*;
@@ -86,6 +87,96 @@ fn decode_devices(mut value: &str) -> Option<BTreeSet<String>> {
         value = tail;
     }
     Some(keys)
+}
+
+// ---- selection anchors ------------------------------------------------------------------------
+//
+// The rule's selection is bound to the physical controller confirmed WHEN it was chosen, not to
+// whatever answers on that row key later. The anchor (key -> verified identity) is persisted
+// separately from ps_id's polling cache and is never rewritten by a poll: a different controller
+// taking over the same HID interface path does not inherit the selection. A key with no proven
+// address keeps the original key-only semantics and stays separately removable.
+
+const ANCHORS: &str = "ChargeSleepAnchors";
+static ANCHOR_CACHE: Mutex<Option<Vec<(String, String)>>> = Mutex::new(None);
+
+/// The persisted selection anchors, loaded once per process (an absent value means none yet).
+pub fn anchors_load() -> Vec<(String, String)> {
+    if let Ok(cache) = ANCHOR_CACHE.lock()
+        && let Some(anchors) = cache.as_ref()
+    {
+        return anchors.clone();
+    }
+    let anchors = read_anchors().unwrap_or_default();
+    if let Ok(mut cache) = ANCHOR_CACHE.lock() {
+        *cache = Some(anchors.clone());
+    }
+    anchors
+}
+
+fn read_anchors() -> Option<Vec<(String, String)>> {
+    let Some((1, data)) = install::open(install::HKCU, SETTINGS, false).and_then(|k| k.raw_value(ANCHORS)) else { return None };
+    let wide: Vec<_> = data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    crate::ps_id::decode(&util::from_wide(&wide))
+}
+
+fn write_anchors(anchors: &[(String, String)]) -> bool {
+    install::create(install::HKCU, SETTINGS).is_some_and(|k| k.set_string(ANCHORS, &crate::ps_id::encode(anchors)) && k.flush())
+}
+
+/// Binds a freshly selected key to the identity confirmed at selection time. Polling never calls
+/// this; only choosing a device does. An unverified choice stores nothing (legacy key semantics).
+pub fn anchor_remember(key: &str, id: &str) {
+    if crate::ps_id::parse_id(id).is_none() {
+        return;
+    }
+    let mut anchors = anchors_load();
+    if anchors.iter().any(|(k, v)| k == key && v == id) {
+        return;
+    }
+    anchors.retain(|(k, _)| k != key);
+    anchors.push((key.to_owned(), id.to_owned()));
+    if write_anchors(&anchors)
+        && let Ok(mut cache) = ANCHOR_CACHE.lock()
+    {
+        *cache = Some(anchors);
+    }
+}
+
+/// Drops the anchors of deselected keys.
+pub fn anchors_forget(keys: &[String]) {
+    let mut anchors = anchors_load();
+    let before = anchors.len();
+    anchors.retain(|(k, _)| !keys.contains(k));
+    if anchors.len() != before && write_anchors(&anchors)
+        && let Ok(mut cache) = ANCHOR_CACHE.lock()
+    {
+        *cache = Some(anchors);
+    }
+}
+
+/// One-time migration of a pre-anchor selection: bind only keys whose verified identity is already
+/// persisted (trustworthy data). A DSX MAC key carries its address inherently and an unproven key
+/// stays legacy — both remain separately removable. Writes the value even when empty so the
+/// migration runs once. Called at startup on the primary instance, never from a matching read.
+pub fn migrate_anchors() {
+    let exists = install::open(install::HKCU, SETTINGS, false).is_some_and(|k| k.raw_value(ANCHORS).is_some());
+    if exists {
+        return;
+    }
+    let rule = Rule::load();
+    let ids = crate::ps_id::load();
+    let mut anchors = Vec::new();
+    for key in &rule.devices {
+        if let Some((_, id)) = ids.iter().find(|(k, _)| k == key) {
+            anchors.push((key.clone(), id.clone()));
+        }
+    }
+    if write_anchors(&anchors)
+        && let Ok(mut cache) = ANCHOR_CACHE.lock()
+    {
+        *cache = Some(anchors);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,19 +481,34 @@ impl Session {
     }
 }
 
-/// Whether one reading row belongs to the selected device: a manual join first, then the exact
-/// row key, then the verified physical identity (one DualSense / Edge across DSX and direct HID,
-/// USB / Bluetooth and restarts). Shared by the taskbar's charge readings and the rule widget
-/// (check mark, deselection, offline rows) so every place matches the same way. `ids` are the
-/// persisted verified identities of HID row keys (ps_id::load).
-pub fn matches_device(merged: &HashMap<String, String>, readings: &[DeviceStatus], ids: &[(String, String)], key: &str, selected: &str) -> bool {
-    if merged.contains_key(selected) {
-        crate::settings::resolve_merged(merged, key) == crate::settings::resolve_merged(merged, selected)
-    } else {
-        key == selected
-            || (merged.contains_key(key) && crate::settings::resolve_merged(merged, key) == selected)
-            || crate::ps_id::same_device(readings, ids, key, selected)
+/// Whether one reading row belongs to the selected device. One mechanism for the taskbar's charge
+/// readings and the rule widget (check mark, deselection, offline rows): the selection's confirmed
+/// identity (its anchor, saved when chosen) decides first, then the manual join / exact row key,
+/// then the verified physical identity across DSX and direct HID, USB / Bluetooth and restarts.
+/// `anchors` are the choice-time bindings (charge_sleep::anchors_load), never rewritten by polling;
+/// `ids` are the polling cache of verified HID identities (ps_id::load), used only as identity
+/// evidence for a reading / offline key, never as the selection's binding. A confirmed selection
+/// never accepts an unverified or different controller, even on the same row key or through a
+/// formal manual alias; two confirmed identities that conflict never match. A selection with no
+/// proven address keeps the original key-only semantics in its own source.
+pub fn matches_device(merged: &HashMap<String, String>, readings: &[DeviceStatus], ids: &[(String, String)], anchors: &[(String, String)], key: &str, selected: &str) -> bool {
+    use crate::ps_id::{Claim, claim_of, claims_match, key_mac, same_device};
+    let ck = crate::settings::resolve_merged(merged, key);
+    let cs = crate::settings::resolve_merged(merged, selected);
+    // The identity the selection is bound to: its persisted anchor (under the saved key or its
+    // canonical alias), else a DSX key's inherent address. The polling cache is not a binding.
+    let anchor = anchors.iter().find(|(k, _)| k == selected)
+        .or_else(|| anchors.iter().find(|(k, _)| k == &cs))
+        .map(|(_, id)| Claim::Id(id.clone()))
+        .or_else(|| key_mac(selected).or_else(|| key_mac(&cs)).map(Claim::Mac));
+    if let Some(a) = anchor {
+        // A confirmed selection accepts only a reading verified as the same controller; an
+        // unverified or different reading never takes the check mark or starts the timers.
+        return claim_of(readings, ids, key).is_some_and(|b| claims_match(readings, &a, &b));
     }
+    // No proven address: the original key / manual-alias semantics in its own source, plus the
+    // verified cross-source identity (which itself never matches conflicting controllers).
+    ck == cs || same_device(readings, ids, key, selected)
 }
 
 /// The strongest charge state among the readings that belong to the selected device.
@@ -433,6 +539,7 @@ impl Controller {
     pub fn initialize(&mut self, available: bool) {
         self.available = available;
         if available {
+            migrate_anchors();
             self.session.initialize(&mut WindowsPower, Rule::load());
         }
     }
@@ -798,10 +905,22 @@ mod tests {
         (dsx, hid(usb_path), hid(bt_path))
     }
 
-    /// One observe step through the production matching and aggregation (what the taskbar does).
+    /// One observe step through the production matching and aggregation (what the taskbar does),
+    /// with no manual join and no selection anchor (the polling cache `ids` is identity evidence).
     fn observe_readings(session: &mut Session, power: &mut TestPower, readings: &[DeviceStatus], ids: &[(String, String)], poll: Poll) {
         let merged = HashMap::new();
-        session.observe(power, |sel| selected_charge(readings, sel, |k, s| matches_device(&merged, readings, ids, k, s)), poll);
+        observe_merged(session, power, readings, &merged, ids, &[], poll);
+    }
+
+    /// As `observe_readings`, with a manual join and the choice-time selection anchors in effect.
+    fn observe_merged(session: &mut Session, power: &mut TestPower, readings: &[DeviceStatus], merged: &HashMap<String, String>, ids: &[(String, String)], anchors: &[(String, String)], poll: Poll) {
+        session.observe(power, |sel| selected_charge(readings, sel, |k, s| matches_device(merged, readings, ids, anchors, k, s)), poll);
+    }
+
+    /// As `observe_readings`, with the choice-time selection anchors (no manual join).
+    fn observe_anchored(session: &mut Session, power: &mut TestPower, readings: &[DeviceStatus], anchors: &[(String, String)], poll: Poll) {
+        let merged = HashMap::new();
+        observe_merged(session, power, readings, &merged, &[], anchors, poll);
     }
 
     #[test]
@@ -856,7 +975,7 @@ mod tests {
         observe_readings(&mut session, &mut power, &[hid.clone()], &ids, Poll::Full);
         assert_eq!(power.first_plan(), (300, 1200));
         let merged = HashMap::new();
-        assert!(matches_device(&merged, &[dsx.clone()], &ids, &dsx.key, &hid.key));
+        assert!(matches_device(&merged, &[dsx.clone()], &ids, &[], &dsx.key, &hid.key));
         observe_readings(&mut session, &mut power, &[dsx.clone()], &ids, Poll::Full);
         assert_eq!(power.saves, 1); // Unknown (percent only) is one missed report, not an unplug
         observe_readings(&mut session, &mut power, &[hid.clone()], &ids, Poll::Full);
@@ -922,7 +1041,7 @@ mod tests {
         let mut session = Session::default();
         session.initialize(&mut power, saved.clone());
         let merged = HashMap::new();
-        assert!(matches_device(&merged, &[dsx.clone()], &ids, &dsx.key, &hid.key));
+        assert!(matches_device(&merged, &[dsx.clone()], &ids, &[], &dsx.key, &hid.key));
         observe_readings(&mut session, &mut power, &[dsx.clone()], &ids, Poll::Full);
         assert_eq!(power.saves, 0);
         assert_eq!(power.first_plan(), (2700, 0));
@@ -933,7 +1052,7 @@ mod tests {
         let mut power = TestPower::new(2700, 0);
         let mut session = Session { rule: saved, ..Session::default() };
         observe_readings(&mut session, &mut power, &[dsx], &[], Poll::Full);
-        assert!(!matches_device(&merged, &[], &[], "ps:dsx:581031bffced", &hid.key));
+        assert!(!matches_device(&merged, &[], &[], &[], "ps:dsx:581031bffced", &hid.key));
         assert_eq!(power.saves, 0);
     }
 
@@ -1031,7 +1150,7 @@ mod tests {
         // The widget removes every equivalent key of this controller; the rule stays enabled.
         let merged = HashMap::new();
         let mut deselected = rule.clone();
-        deselected.devices.retain(|s| !matches_device(&merged, &[hid.clone()], &[], &hid.key, s));
+        deselected.devices.retain(|s| !matches_device(&merged, &[hid.clone()], &[], &[], &hid.key, s));
         assert!(deselected.devices.is_empty());
         assert!(deselected.enabled);
         session.configure(&mut power, deselected);
@@ -1039,6 +1158,125 @@ mod tests {
         assert_eq!(power.saves, 1); // the journal is restored exactly once
         assert!(power.original.is_none());
         assert_eq!(session.state(), State::Waiting);
+    }
+
+    // Independent-review regressions (reference/selection.rs), reproduced on the base first.
+
+    /// A charging HID row of `key` whose verified identity is the controller at `mac`.
+    fn charging_row(key: &str, mac: &str) -> DeviceStatus {
+        DeviceStatus {
+            key: key.into(),
+            verified_id: crate::ps_id::id_of(0x0CE6, mac),
+            connected: true,
+            charge_reported: true,
+            charging: true,
+            percent: 40,
+            ..DeviceStatus::default()
+        }
+    }
+
+    #[test]
+    fn conflicting_verified_identity_on_reused_row_key_does_not_transfer_charge() {
+        // The selection was bound to A on this HID key; a different controller B now answers on
+        // the same key. The exact-key match must not hand A's selection (and timers) to B.
+        let anchors = [("ps:0ce6:1001".to_owned(), crate::ps_id::id_of(0x0CE6, "02:11:22:33:44:55").unwrap())];
+        let readings = [charging_row("ps:0ce6:1001", "02:11:22:33:44:56")];
+        let merged = HashMap::new();
+        let actual = selected_charge(&readings, "ps:0ce6:1001", |key, selected| matches_device(&merged, &readings, &[], &anchors, key, selected));
+        assert_eq!(actual, Charge::Unknown);
+    }
+
+    #[test]
+    fn manual_join_does_not_turn_off_cross_transport_matching() {
+        // The selected legacy HID key became a manual alias of the DSX key; the same controller
+        // A is now live on another HID path. The verified identity must still match.
+        let anchors = [("ps:0ce6:1001".to_owned(), crate::ps_id::id_of(0x0CE6, "02:11:22:33:44:55").unwrap())];
+        let joined = HashMap::from([("ps:0ce6:1001".to_owned(), "ps:dsx:021122334455".to_owned())]);
+        let readings = [charging_row("ps:0ce6:1002", "02:11:22:33:44:55")];
+        let actual = selected_charge(&readings, "ps:0ce6:1001", |key, selected| matches_device(&joined, &readings, &[], &anchors, key, selected));
+        assert_eq!(actual, Charge::Charging);
+    }
+
+    #[test]
+    fn a_substituted_hid_key_does_not_inherit_the_selection_and_a_returns_via_another_source() {
+        let (dsx_a, usb_a, bt_a) = dualsense_rows();
+        let id_a = usb_a.verified_id.clone().unwrap();
+        // A is chosen on its USB HID key: the anchor binds the selection to A's confirmed identity.
+        let anchors = vec![(usb_a.key.clone(), id_a.clone())];
+        let rule = Rule { devices: [usb_a.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        // B takes over the very same HID interface path (the same row key), verified as B.
+        let id_b = crate::ps_id::id_of(0x0CE6, "58:10:31:BF:FC:EE").unwrap();
+        let b_on_a_key = DeviceStatus { verified_id: Some(id_b), ..usb_a.clone() };
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        observe_anchored(&mut session, &mut power, &[b_on_a_key.clone()], &anchors, Poll::Full);
+        assert_eq!(power.saves, 0); // B's charge never fires under A's selection
+        assert_eq!(power.first_plan(), (2700, 0));
+        // An unverified reading on the same key does not take the selection either.
+        let unverified = DeviceStatus { verified_id: None, ..usb_a.clone() };
+        observe_anchored(&mut session, &mut power, &[unverified], &anchors, Poll::Full);
+        assert_eq!(power.saves, 0);
+        // After a restart the anchor persists: B on the reused key still does not inherit it.
+        let mut power = TestPower::new(2700, 0);
+        let mut restarted = Session::default();
+        restarted.initialize(&mut power, Rule::decode(&rule.encode()));
+        observe_anchored(&mut restarted, &mut power, &[b_on_a_key], &anchors, Poll::Full);
+        assert_eq!(power.saves, 0);
+        assert_eq!(power.first_plan(), (2700, 0));
+        // A returns over Bluetooth (another transport, another key): the selection follows A.
+        observe_anchored(&mut restarted, &mut power, &[bt_a], &anchors, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+        // And over DSX: still the same selected controller, no second journal entry.
+        observe_anchored(&mut restarted, &mut power, &[dsx_a], &anchors, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        assert_eq!(power.saves, 1);
+    }
+
+    #[test]
+    fn a_manual_join_changed_after_selection_keeps_one_controller_and_apart_from_a_conflicting_one() {
+        let (dsx_a, usb_a, bt_a) = dualsense_rows();
+        let id_a = usb_a.verified_id.clone().unwrap();
+        let anchors = vec![(usb_a.key.clone(), id_a.clone())];
+        // After selecting A on its HID key, the user joins that key into the DSX key.
+        let merged = HashMap::from([(usb_a.key.clone(), dsx_a.key.clone())]);
+        let rule = Rule { devices: [usb_a.key.clone()].into(), enabled: true, hibernate: Some(20), ..Default::default() };
+        // A reported over USB and Bluetooth at once, in either order, through the alias: one session.
+        for readings in [vec![usb_a.clone(), bt_a.clone()], vec![bt_a.clone(), usb_a.clone()]] {
+            let mut power = TestPower::new(2700, 0);
+            let mut session = Session { rule: rule.clone(), ..Session::default() };
+            observe_merged(&mut session, &mut power, &readings, &merged, &[], &anchors, Poll::Full);
+            assert_eq!(power.first_plan(), (300, 1200));
+            assert_eq!(power.saves, 1);
+        }
+        // A live on the DSX (canonical) key alone still matches the aliased selection.
+        let mut power = TestPower::new(2700, 0);
+        let mut session = Session { rule: rule.clone(), ..Session::default() };
+        observe_merged(&mut session, &mut power, &[dsx_a.clone()], &merged, &[], &anchors, Poll::Full);
+        assert_eq!(power.saves, 0); // percent-only DSX waits
+        observe_merged(&mut session, &mut power, &[usb_a.clone()], &merged, &[], &anchors, Poll::Full);
+        assert_eq!(power.first_plan(), (300, 1200));
+        // A conflicting confirmed identity on the aliased key, or beside A, never counts: the
+        // formal alias / string match does not hand the timers to another controller.
+        let id_b = crate::ps_id::id_of(0x0CE6, "58:10:31:BF:FC:EE").unwrap();
+        let b_on_alias = DeviceStatus { verified_id: Some(id_b.clone()), ..usb_a.clone() };
+        let usb_b = DeviceStatus {
+            key: format!("ps:0ce6:{}", crate::util::fnv1a(r"\\?\hid#vid_054c&pid_0ce6&mi_03#bbb#{guid}")),
+            verified_id: Some(id_b),
+            charging: true,
+            charge_reported: true,
+            connected: true,
+            percent: 60,
+            ..Default::default()
+        };
+        for readings in [vec![b_on_alias.clone()], vec![usb_b.clone()], vec![usb_a.clone(), usb_b.clone()], vec![usb_b.clone(), usb_a.clone()]] {
+            let mut power = TestPower::new(2700, 0);
+            let mut session = Session { rule: rule.clone(), ..Session::default() };
+            observe_merged(&mut session, &mut power, &readings, &merged, &[], &anchors, Poll::Full);
+            // Only A's own charge may fire; B alone never does.
+            let a_present = readings.iter().any(|r| r.key == usb_a.key && r.verified_id.as_deref() == Some(&id_a));
+            assert_eq!(power.saves, u32::from(a_present), "B fired under A's selection ({} rows)", readings.len());
+        }
     }
 
     #[test]

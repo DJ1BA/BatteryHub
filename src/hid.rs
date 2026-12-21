@@ -353,7 +353,9 @@ impl HidDev {
         unsafe { HidD_GetFeature(self.h, out.as_mut_ptr() as *mut c_void, len as u32) }.then_some(out)
     }
 
-    /// out[0] = report ID.
+    /// out[0] = report ID. The buffer is the collection's full feature-report size
+    /// (HIDP_CAPS.FeatureReportByteLength), which HidD_GetFeature requires even when the named
+    /// report is shorter; the bytes past the report are padding, not data.
     pub fn get_feature(&self, report_id: u8) -> Option<Vec<u8>> {
         let len = self.c.feat_len() as usize;
         if len == 0 {
@@ -361,7 +363,13 @@ impl HidDev {
         }
         let mut out = vec![0u8; len];
         out[0] = report_id;
-        unsafe { HidD_GetFeature(self.h, out.as_mut_ptr() as *mut c_void, len as u32) }.then_some(out)
+        self.get_feature_raw(&mut out).then_some(out)
+    }
+
+    /// HidD_GetFeature into a caller-provided buffer; `buf[0]` must already hold the report ID
+    /// and the buffer must be the collection's FeatureReportByteLength bytes. Read-only.
+    pub fn get_feature_raw(&self, buf: &mut [u8]) -> bool {
+        !buf.is_empty() && unsafe { HidD_GetFeature(self.h, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) }
     }
 
     /// Current input report via the control pipe; out[0] = report ID.

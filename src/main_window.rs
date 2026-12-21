@@ -770,15 +770,17 @@ fn selected_charge_confirmed(live: &[crate::device::DeviceStatus], rule: &crate:
     use crate::charge_sleep::Charge;
     let merged = crate::settings::merged_targets(SETTINGS_KEY);
     let ids = crate::ps_id::load();
+    let anchors = crate::charge_sleep::anchors_load();
     live.iter()
-        .filter(|d| rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, live, &ids, &d.key, s)))
+        .filter(|d| rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, live, &ids, &anchors, &d.key, s)))
         .any(|d| matches!(Charge::from_reading(d), Charge::OnBattery | Charge::Charging | Charge::Full | Charge::ChargingWithoutLevel))
 }
 
 fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge_sleep::Rule) -> Vec<ChargeRuleDevice> {
     let merged = crate::settings::merged_targets(SETTINGS_KEY);
     let ids = crate::ps_id::load();
-    let selected_here = |key: &str| rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, live, &ids, key, s));
+    let anchors = crate::charge_sleep::anchors_load();
+    let selected_here = |key: &str| rule.devices.iter().any(|s| crate::charge_sleep::matches_device(&merged, live, &ids, &anchors, key, s));
     let mut rows: Vec<_> = live
         .iter()
         .filter(|d| !d.key.starts_with("demo:"))
@@ -802,7 +804,7 @@ fn charge_device_rows(live: &[crate::device::DeviceStatus], rule: &crate::charge
     // A saved key whose controller is live under another source key is already marked there:
     // no second, stale offline row for the same physical device.
     let offline: Vec<_> =
-        rule.devices.iter().filter(|key| !rows.iter().any(|row| crate::charge_sleep::matches_device(&merged, live, &ids, &row.key, key))).collect();
+        rule.devices.iter().filter(|key| !rows.iter().any(|row| crate::charge_sleep::matches_device(&merged, live, &ids, &anchors, &row.key, key))).collect();
     if !offline.is_empty() {
         let known: HashMap<_, _> = crate::settings::known(SETTINGS_KEY).into_iter().collect();
         rows.extend(offline.into_iter().map(|key| {
@@ -822,10 +824,11 @@ fn charge_selection_of(
     live: &[crate::device::DeviceStatus],
     merged: &HashMap<String, String>,
     ids: &[(String, String)],
+    anchors: &[(String, String)],
     devices: &BTreeSet<String>,
     key: &str,
 ) -> Vec<String> {
-    devices.iter().filter(|s| crate::charge_sleep::matches_device(merged, live, ids, key, s)).cloned().collect()
+    devices.iter().filter(|s| crate::charge_sleep::matches_device(merged, live, ids, anchors, key, s)).cloned().collect()
 }
 
 fn toggle_charge_device(index: usize) {
@@ -839,9 +842,17 @@ fn toggle_charge_device(index: usize) {
         let live = STATE.with(|s| s.borrow().devices.clone());
         let merged = crate::settings::merged_targets(SETTINGS_KEY);
         let ids = crate::ps_id::load();
-        let remove = charge_selection_of(&live, &merged, &ids, &rule.devices, &key);
+        let anchors = crate::charge_sleep::anchors_load();
+        let remove = charge_selection_of(&live, &merged, &ids, &anchors, &rule.devices, &key);
         rule.devices.retain(|s| !remove.contains(s));
+        crate::charge_sleep::anchors_forget(&remove);
     } else {
+        // Bind the choice to the controller confirmed right now; polling never rewrites this anchor.
+        // An unverified choice stores nothing and keeps the original key-only semantics.
+        let verified = STATE.with(|s| s.borrow().devices.iter().find(|d| d.key == key).and_then(|d| d.verified_id.clone()));
+        if let Some(id) = verified {
+            crate::charge_sleep::anchor_remember(&key, &id);
+        }
         rule.devices.insert(key);
     }
     store_charge_rule(rule);

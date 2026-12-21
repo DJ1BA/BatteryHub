@@ -399,10 +399,14 @@ fn query(port: u16) -> Probe {
 /// Which DSX devices become BatteryHub rows: the ones not already covered by a direct physical
 /// HID read of the same model. A DSX entry whose address was verified on a directly read
 /// controller of that model (`direct_ids`, (pid, canonical MAC)) is excluded by that proven
-/// match, so the second controller stays visible whatever the enumeration order. The remaining
-/// surplus is covered by the old count / link / Index heuristic (`direct_count`), which serves
-/// the percent display only — never a confirmed identity or charging. Two identical physical
-/// controllers stay two rows (different MACs). Pure.
+/// match, so the second controller stays visible whatever the enumeration order. For
+/// DualSense / Edge that proven match is the ONLY exclusion: an entry with a valid address that
+/// is not proven to be the direct device is kept (the system cannot establish it is the same
+/// controller), deduplicated by address so several records of one controller stay one row; a
+/// direct read whose own address is unverified never hides such a row. Only address-less entries
+/// (and other models) fall back to the count / link / Index heuristic (`direct_count`), which
+/// serves the percent display only — never a confirmed identity or charging. Two identical
+/// physical controllers stay two rows (different MACs). Pure.
 pub fn fallback_rows(dsx: &[DsxDevice], direct_count: impl Fn(u16) -> usize, hidden: &[(u16, bool)], direct_ids: &[(u16, String)]) -> Vec<DsxDevice> {
     let mut pids: Vec<u16> = dsx.iter().map(|d| d.pid).collect();
     pids.sort_unstable();
@@ -411,17 +415,36 @@ pub fn fallback_rows(dsx: &[DsxDevice], direct_count: impl Fn(u16) -> usize, hid
     for pid in pids {
         let devs: Vec<&DsxDevice> = dsx.iter().filter(|d| d.pid == pid).collect();
         let known: Vec<&str> = direct_ids.iter().filter(|(p, _)| *p == pid).map(|(_, m)| m.as_str()).collect();
-        let mut rest: Vec<&DsxDevice> = devs.into_iter().filter(|d| !canonical_mac(&d.mac).is_some_and(|m| known.contains(&m.as_str()))).collect();
-        let need = rest.len().saturating_sub(direct_count(pid).saturating_sub(known.len()));
-        if need == 0 {
-            continue;
-        }
+        let rest: Vec<&DsxDevice> = devs.into_iter().filter(|d| !canonical_mac(&d.mac).is_some_and(|m| known.contains(&m.as_str()))).collect();
         let want_bt = hidden.iter().find(|(p, _)| *p == pid).map(|(_, bt)| *bt);
-        rest.sort_by_key(|d| {
+        let link_order = |d: &&DsxDevice| {
             let link_match = matches!((want_bt, d.link), (Some(bt), Some(l)) if (l == Link::Bluetooth) == bt);
             (!link_match, d.index)
-        });
-        out.extend(rest.into_iter().take(need).cloned());
+        };
+        if matches!(pid, 0x0CE6 | 0x0DF2) {
+            // A valid address identifies a distinct controller: keep every unproven entry that
+            // carries one, in a deterministic order, one row per address.
+            let mut identified: Vec<&DsxDevice> = rest.iter().copied().filter(|d| canonical_mac(&d.mac).is_some()).collect();
+            identified.sort_by_key(|d| canonical_mac(&d.mac));
+            let mut seen: Vec<String> = Vec::new();
+            for d in identified {
+                let m = canonical_mac(&d.mac).unwrap();
+                if !seen.contains(&m) {
+                    seen.push(m);
+                    out.push(d.clone());
+                }
+            }
+            // Address-less surplus: the old count heuristic (percent display only).
+            let mut anonymous: Vec<&DsxDevice> = rest.iter().copied().filter(|d| canonical_mac(&d.mac).is_none()).collect();
+            let need = anonymous.len().saturating_sub(direct_count(pid).saturating_sub(known.len()));
+            anonymous.sort_by_key(link_order);
+            out.extend(anonymous.into_iter().take(need).cloned());
+        } else {
+            let need = rest.len().saturating_sub(direct_count(pid).saturating_sub(known.len()));
+            let mut rest = rest;
+            rest.sort_by_key(link_order);
+            out.extend(rest.into_iter().take(need).cloned());
+        }
     }
     out
 }
@@ -442,19 +465,33 @@ pub fn row_key(d: &DsxDevice) -> String {
     if d.mac.is_empty() { format!("ps:dsx:idx{}", d.index) } else { format!("ps:dsx:{}", d.mac.to_ascii_lowercase().replace([':', '-'], "")) }
 }
 
-/// Strictly normalizes a six-byte controller address to 12 lowercase hex digits. Accepts the
-/// expected forms (with `:` or `-` separators, or bare, any case); rejects empty, wrong-length,
+/// Strictly normalizes a six-byte controller address to 12 lowercase hex digits. Accepts exactly
+/// six two-character hex octets with one uniform separator (`:` or `-`), or 12 bare hex digits,
+/// in any case; rejects empty, wrong-length, over-separated (`02:11:22:33:44::5`), mixed-separator,
 /// non-hex, all-zero and all-FF values. A name, PID, HID path or Index is never an address.
 pub fn canonical_mac(mac: &str) -> Option<String> {
     let hex = match mac.len() {
         12 => mac.to_ascii_lowercase(),
         17 => {
-            let b = mac.as_bytes();
-            let sep = b[2];
-            if (sep != b':' && sep != b'-') || ![5, 8, 11, 14].iter().all(|&i| b[i] == sep) {
+            let sep = mac.as_bytes()[2];
+            if sep != b':' && sep != b'-' {
                 return None;
             }
-            mac.chars().filter(|c| *c != sep as char).collect::<String>().to_ascii_lowercase()
+            // Exactly six two-character octets: splitting on the one separator must yield six
+            // 2-digit groups and nothing else, so a doubled or misplaced separator is rejected.
+            let mut octets = mac.split(sep as char);
+            let mut out = String::with_capacity(12);
+            for _ in 0..6 {
+                let octet = octets.next()?;
+                if octet.len() != 2 || !octet.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                out.push_str(&octet.to_ascii_lowercase());
+            }
+            if octets.next().is_some() {
+                return None;
+            }
+            out
         }
         _ => return None,
     };
@@ -609,6 +646,8 @@ mod tests {
             "FF:FF:FF:FF:FF:FF",
             "ffffffffffff",
             "58:10-31:BF:FC:ED",
+            "02:11:22:33:44::5",
+            "58::10:31:BF:FC:ED",
             "58.10.31.BF.FC.ED",
             "581031bffcéd",
             "idx0",
@@ -631,21 +670,66 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].mac, b.mac);
         }
-        // The old count-only heuristic could drop B and duplicate A when the links mislead it.
+        // Without a proven match neither valid-address entry is dropped: the direct read's own
+        // address is unverified, so the system cannot establish that either DSX row is it. Both
+        // stay visible (the old count-only heuristic could hide the second controller).
         let rows = fallback_rows(&[a.clone(), b.clone()], |_| 1, &[(0x0CE6, false)], &[]);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].mac, a.mac);
+        assert_eq!(rows.len(), 2);
         // Both verified: nothing left for DSX.
         assert!(fallback_rows(&[a.clone(), b.clone()], |_| 2, &[], &[(0x0CE6, mac_a.clone()), (0x0CE6, mac_b.clone())]).is_empty());
         // A verified address of another model does not exclude this model's entries.
-        assert_eq!(fallback_rows(&[a.clone(), b.clone()], |_| 1, &[], &[(0x0DF2, mac_a.clone())]).len(), 1);
-        // An invalid DSX MAC is never a proven match; the count heuristic still applies.
+        assert_eq!(fallback_rows(&[a.clone(), b.clone()], |_| 1, &[], &[(0x0DF2, mac_a.clone())]).len(), 2);
+        // An invalid DSX MAC is never a proven match; the count heuristic still applies to it.
         let bad = dev(2, "XX", 0x0CE6, Some(Link::Usb), Some(60));
         let rows = fallback_rows(&[a.clone(), bad.clone()], |_| 1, &[], &[(0x0CE6, mac_a.clone())]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].mac, "XX");
-        // No verified address anywhere: the previous behaviour is unchanged.
-        assert_eq!(fallback_rows(&[a, b], |_| 1, &[], &[]).len(), 1);
+        // No verified address anywhere: both valid-address rows are kept, in either input order.
+        for dsx in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            assert_eq!(fallback_rows(&dsx, |_| 1, &[], &[]).len(), 2);
+        }
+    }
+
+    #[test]
+    fn several_direct_interfaces_and_dsx_records_of_one_controller_do_not_double_count() {
+        let mac_a = canonical_mac("58:10:31:BF:FC:ED").unwrap();
+        let mac_b = canonical_mac("58:10:31:BF:FC:EE").unwrap();
+        let a = dev(0, "58:10:31:BF:FC:ED", 0x0CE6, Some(Link::Usb), Some(80));
+        let b = dev(1, "58:10:31:BF:FC:EE", 0x0CE6, Some(Link::Bluetooth), Some(40));
+        // A is read over USB and Bluetooth at once (two direct interfaces, one verified address):
+        // its DSX record is excluded once, B stays — whatever order DSX lists them in.
+        let ids = [(0x0CE6, mac_a.clone()), (0x0CE6, mac_a.clone())];
+        for dsx in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let rows = fallback_rows(&dsx, |_| 2, &[], &ids);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].mac, b.mac);
+        }
+        // DSX repeats one controller several times (different Index / link): still one row per
+        // address, and the other controller is not lost, in any input order.
+        let a2 = dev(2, "58-10-31-BF-FC-ED", 0x0CE6, Some(Link::Bluetooth), Some(80));
+        let b2 = dev(3, "581031bffcee", 0x0CE6, Some(Link::Usb), Some(40));
+        for dsx in [vec![a.clone(), a2.clone(), b.clone(), b2.clone()], vec![b2.clone(), a2.clone(), b.clone(), a.clone()]] {
+            let rows = fallback_rows(&dsx, |_| 0, &[], &[]);
+            assert_eq!(rows.len(), 2);
+            let macs: Vec<String> = rows.iter().map(|d| canonical_mac(&d.mac).unwrap()).collect();
+            assert!(macs.contains(&mac_a) && macs.contains(&mac_b));
+        }
+    }
+
+    // Independent-review regressions (reference/selection.rs), reproduced on the base first.
+
+    #[test]
+    fn an_unidentified_direct_controller_does_not_hide_unmatched_dsx_controller() {
+        // A is read directly but its GET_FEATURE failed (no verified MAC); the hidden physical
+        // B is reported by DSX alone. B must stay visible: the system cannot prove it is A.
+        let hidden_dsx = DsxDevice { index: 0, mac: "02:11:22:33:44:56".into(), pid: 0x0CE6, link: Some(Link::Bluetooth), battery: Some(40) };
+        let rows = fallback_rows(&[hidden_dsx], |_| 1, &[(0x0CE6, true)], &[]);
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn malformed_overseparated_address_cannot_be_a_verified_identity() {
+        assert!(crate::ps_id::id_of(0x0CE6, "02:11:22:33:44::5").is_none());
     }
 
     #[test]
