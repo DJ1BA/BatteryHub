@@ -1,6 +1,8 @@
 //! AULA wireless keyboards (F75, F87 Pro, F99 / F99 Pro, ...) and MCHOSE / Redragon keyboards on the
 //! same "BY" 2.4 GHz receivers: 3554:FA09 and 3554:FB40 (Compx, shared by these brands) and
-//! MCHOSE's 41E4:2001.
+//! MCHOSE's 41E4:2001. The AULA F75 also ships on 3554:FA08 (krisgfx9 fb2c3663, DuBistMutig,
+//! untested there); that pid alone is not enough - other vendors' mice use FA08 under a different
+//! VID (areson.rs, 25A7), so only the exact 3554:FA08 pair is matched here.
 //!
 //! Protocol as documented by Device-Battery-Info (github.com/PyFlat/Device-Battery-Info, PR 6),
 //! womier-l65-linux (github.com/deepan-alve/womier-l65-linux, windows/l65w.ps1), sanshoku issue 36
@@ -31,7 +33,7 @@ use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev};
 use crate::util::{Deadline, hex4};
 
-const RECEIVERS: [(u16, u16); 3] = [(0x3554, 0xFA09), (0x3554, 0xFB40), (0x41E4, 0x2001)];
+const RECEIVERS: [(u16, u16); 4] = [(0x3554, 0xFA09), (0x3554, 0xFB40), (0x41E4, 0x2001), (0x3554, 0xFA08)];
 const REPORT: u8 = 0x13;
 const CMD_BATTERY: u8 = 0x4A;
 const LEN: usize = 20;
@@ -230,5 +232,14 @@ mod tests {
         assert_eq!(decode(&reply(0x4A, 0x00, 0x00, 0, 0x01, true)), None); // no level
         assert_eq!(decode(&reply(0x4A, 0x00, 0x00, 150, 0x01, true)), None);
         assert_eq!(decode(&[0x13, 0x4A, 0x00]), None);
+    }
+
+    #[test]
+    fn the_f75_fa08_receiver_is_matched_by_the_exact_pair() {
+        // AULA F75 on 3554:FA08 (krisgfx9 fb2c3663) speaks the same BY protocol.
+        assert!(RECEIVERS.contains(&(0x3554, 0xFA08)));
+        // FA08 under another vendor's VID (the Areson/Redragon mice, 25A7) is not a BY receiver.
+        assert!(!RECEIVERS.iter().any(|&(vid, pid)| pid == 0xFA08 && vid != 0x3554));
+        assert!(!RECEIVERS.contains(&(0x25A7, 0xFA08)));
     }
 }

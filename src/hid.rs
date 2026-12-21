@@ -12,8 +12,9 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
-    HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid, HidD_GetInputReport,
-    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, PHIDP_PREPARSED_DATA,
+    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
+    HidD_GetInputReport, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidD_SetOutputReport, HidP_Feature, HidP_GetCaps,
+    HidP_InitializeReportForID, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
@@ -381,6 +382,26 @@ impl HidDev {
         let mut out = vec![0u8; len];
         out[0] = report_id;
         unsafe { HidD_GetInputReport(self.h, out.as_mut_ptr() as *mut c_void, len as u32) }.then_some(out)
+    }
+
+    /// Whether the opened device has the given USB revision and actually publishes a feature
+    /// report with this id (checked against its descriptor, not just the collection's caps).
+    /// Used to tell one build of a shared receiver id from another before sending it anything.
+    pub fn supports_feature_report(&self, revision: u16, id: u8) -> bool {
+        unsafe {
+            let mut attributes = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
+            if !HidD_GetAttributes(self.h, &mut attributes) || attributes.VersionNumber != revision {
+                return false;
+            }
+            let mut data = PHIDP_PREPARSED_DATA::default();
+            if !HidD_GetPreparsedData(self.h, &mut data) {
+                return false;
+            }
+            let mut report = vec![0u8; usize::from(self.c.feat_len())];
+            let supported = HidP_InitializeReportForID(HidP_Feature, id, data, &mut report) == HIDP_STATUS_SUCCESS;
+            let _ = HidD_FreePreparsedData(data);
+            supported
+        }
     }
 }
 

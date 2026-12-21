@@ -462,9 +462,11 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::ajazz_aj139::poll(&mut ctx);
     drivers::hyperx_core::poll(&mut ctx);
     drivers::areson::poll(&mut ctx);
+    drivers::bloody::poll(&mut ctx);
     drivers::razer_nari::poll(&mut ctx);
     drivers::rog_pelta::poll(&mut ctx);
     drivers::atk_mercury::poll(&mut ctx);
+    drivers::io_graphite::poll(&mut ctx);
     drivers::rongyuan::poll(&mut ctx);
     drivers::mchose_v9::poll(&mut ctx);
     drivers::barracuda_chroma::poll(&mut ctx);
@@ -507,6 +509,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::machenike::poll(&mut ctx);
     drivers::eweadn_x23::poll(&mut ctx);
     drivers::joycon::poll(&mut ctx);
+    drivers::legion_go::poll(&mut ctx);
     drivers::ml903_nearlink::poll(&mut ctx);
     drivers::playstation::poll(&mut ctx);
     drivers::generic::poll(&mut ctx);
@@ -651,9 +654,11 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::ajazz_aj139::poll(&mut ctx);
     drivers::hyperx_core::poll(&mut ctx);
     drivers::areson::poll(&mut ctx);
+    drivers::bloody::poll(&mut ctx);
     drivers::razer_nari::poll(&mut ctx);
     drivers::rog_pelta::poll(&mut ctx);
     drivers::atk_mercury::poll(&mut ctx);
+    drivers::io_graphite::poll(&mut ctx);
     drivers::rongyuan::poll(&mut ctx);
     drivers::mchose_v9::poll(&mut ctx);
     drivers::barracuda_chroma::poll(&mut ctx);
@@ -696,6 +701,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::machenike::poll(&mut ctx);
     drivers::eweadn_x23::poll(&mut ctx);
     drivers::joycon::poll(&mut ctx);
+    drivers::legion_go::poll(&mut ctx);
     drivers::ml903_nearlink::poll(&mut ctx);
     drivers::playstation::poll(&mut ctx);
     drivers::steam::poll(&mut ctx); // listen-only; up to 5 s per live puck slot on a full read
