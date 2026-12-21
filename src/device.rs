@@ -468,6 +468,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::atk_mercury::poll(&mut ctx);
     drivers::io_graphite::poll(&mut ctx);
     drivers::rongyuan::poll(&mut ctx);
+    drivers::vgn_v98pro_v4::poll(&mut ctx);
     drivers::mchose_v9::poll(&mut ctx);
     drivers::barracuda_chroma::poll(&mut ctx);
     drivers::barracuda_x::poll(&mut ctx);
@@ -495,6 +496,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::ajazz_8k::poll(&mut ctx);
     drivers::aula_hub::poll(&mut ctx);
     drivers::mchose_x9::poll(&mut ctx);
+    drivers::dark_project::poll(&mut ctx);
     drivers::mchose_v9pro2::poll(&mut ctx);
     drivers::piao::poll(&mut ctx);
     drivers::dareu::poll(&mut ctx);
@@ -660,6 +662,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::atk_mercury::poll(&mut ctx);
     drivers::io_graphite::poll(&mut ctx);
     drivers::rongyuan::poll(&mut ctx);
+    drivers::vgn_v98pro_v4::poll(&mut ctx);
     drivers::mchose_v9::poll(&mut ctx);
     drivers::barracuda_chroma::poll(&mut ctx);
     drivers::barracuda_x::poll(&mut ctx);
@@ -687,6 +690,7 @@ fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
     drivers::ajazz_8k::poll(&mut ctx);
     drivers::aula_hub::poll(&mut ctx);
     drivers::mchose_x9::poll(&mut ctx);
+    drivers::dark_project::poll(&mut ctx);
     drivers::mchose_v9pro2::poll(&mut ctx);
     drivers::piao::poll(&mut ctx);
     drivers::dareu::poll(&mut ctx);
