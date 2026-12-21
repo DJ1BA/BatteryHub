@@ -185,6 +185,9 @@ fn status(pid: u16, model: Option<&Model>, receiver: bool, state: &NotifyState) 
         via: if receiver { "2.4 GHz receiver" } else { "USB cable" }.into(),
         percent: state.percent,
         charging: state.charging || state.dock_charging,
+        // A valid 0x56 carries the cable flag. A negative result is conclusive only once
+        // the notification burst ended (the separate dock flag may arrive afterwards).
+        charge_reported: state.percent >= 0 && (state.charging || state.dock_charging || state.done),
         hw: Some((VID, pid)),
         grace_sec: 1800,
         ..Default::default()
@@ -211,7 +214,7 @@ fn poll_product(ctx: &PollContext, pid: u16, receiver: bool) -> (Option<DeviceSt
             return (None, false);
         }
         let fw_end = Deadline::in_ms(FIRMWARE_MS.min(deadline.left_ms() as u64));
-        let got = query_firmware(|| cmd.read(fw_end.left_ms()));
+        let got = query_firmware(|| (!fw_end.passed()).then(|| cmd.read(fw_end.left_ms())).flatten());
         let Some(info) = got else { return (None, false) }; // silent / not our protocol
         fw = info;
         if !fw.rf_connected {
@@ -230,7 +233,7 @@ fn poll_product(ctx: &PollContext, pid: u16, receiver: bool) -> (Option<DeviceSt
     if !cmd.set_feature(&NOTIFY_READY_FEATURE) {
         return (None, receiver);
     }
-    let state = collect_notify(|| notify.read(deadline.left_ms()));
+    let state = collect_notify(|| (!deadline.passed()).then(|| notify.read(deadline.left_ms())).flatten());
     if state.percent < 0 {
         return (None, receiver); // no valid battery: silent / asleep / unplug keeps old semantics
     }
@@ -366,6 +369,19 @@ mod tests {
         let mut it = vec![end_burst(), end_burst()].into_iter();
         let state = collect_notify(|| it.next());
         assert!(!state.done && state.percent == -1);
+    }
+
+    #[test]
+    fn charging_rule_waits_for_the_dock_flag_or_end_of_a_burst() {
+        use crate::charge_sleep::Charge;
+        let mut state = NotifyState::new();
+        state.apply(&notify(0x56, 70, 0));
+        assert_eq!(Charge::from_reading(&status(0x3031, None, true, &state)), Charge::Unknown);
+        state.apply(&notify(0x58, 1, 0));
+        assert_eq!(Charge::from_reading(&status(0x3031, None, true, &state)), Charge::Charging);
+        state.apply(&notify(0x58, 0, 0));
+        state.apply(&end_burst());
+        assert_eq!(Charge::from_reading(&status(0x3031, None, true, &state)), Charge::OnBattery);
     }
 
     #[test]

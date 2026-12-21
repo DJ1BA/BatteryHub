@@ -80,6 +80,7 @@ pub fn poll(ctx: &mut PollContext) {
                 via: if receiver { "2.4 GHz receiver" } else { "USB cable" }.into(),
                 percent,
                 charging,
+                charge_reported: true,
                 hw: Some((VID, pid)),
                 grace_sec: 600,
                 ..Default::default()

@@ -395,8 +395,8 @@ pub fn quiet_polling_enabled() -> bool {
 /// Whether this product may be asked now: a device that answers with an input report is left alone
 /// while nobody is at the PC, or its answers would keep it awake. Every other device keeps its
 /// normal cadence.
-fn asking((vid, pid): (u16, u16)) -> bool {
-    !is_quiet() || !answers_as_input(vid, pid)
+fn asking(quiet: bool, (vid, pid): (u16, u16)) -> bool {
+    !quiet || !answers_as_input(vid, pid)
 }
 
 /// Drivers that can read a requested product without a HID collection in this context.
@@ -443,7 +443,7 @@ pub fn is_ignored(vid: u16, pid: u16) -> bool {
 /// behind a plugged-in receiver was switched on or woke up, which Windows does not report.
 /// Bluetooth, BLE and XInput are not touched.
 pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
-    let colls: Vec<HidColl> = hid_collections(false).into_iter().filter(|c| ids.contains(&(c.vid, c.pid)) && !NEVER_TOUCH.contains(&(c.vid, c.pid)) && asking((c.vid, c.pid))).collect();
+    let colls: Vec<HidColl> = hid_collections(false).into_iter().filter(|c| ids.contains(&(c.vid, c.pid)) && !NEVER_TOUCH.contains(&(c.vid, c.pid))).collect();
     // Direct readers can use their own cached collections or USB serial nodes.
     if colls.is_empty() && !driver_reads_directly(ids) {
         return Vec::new();
@@ -594,11 +594,15 @@ pub fn poll_all_devices() -> Vec<DeviceStatus> {
 /// Queries every supported device. `rescan` = enumerate the HID devices again; otherwise the list
 /// from the last enumeration is reused (only the battery levels are read).
 pub fn poll_devices(rescan: bool) -> Vec<DeviceStatus> {
-    in_mta(|| poll_with(hid_collections(rescan), false))
+    poll_devices_quiet(rescan, false)
+}
+
+pub fn poll_devices_quiet(rescan: bool, quiet: bool) -> Vec<DeviceStatus> {
+    in_mta(|| poll_with(hid_collections(rescan), false, quiet))
 }
 
 pub fn poll_devices_after_resume() -> Vec<DeviceStatus> {
-    in_mta(|| poll_with(hid_collections(true), true))
+    in_mta(|| poll_with(hid_collections(true), true, false))
 }
 
 /// Reads only the AirPods / Beats (their broadcasts): the quick read uses it so taking a bud out
@@ -637,8 +641,8 @@ fn in_mta(f: impl FnOnce() -> Vec<DeviceStatus>) -> Vec<DeviceStatus> {
     out
 }
 
-fn poll_with(colls: Vec<HidColl>, fresh_power: bool) -> Vec<DeviceStatus> {
-    let colls: Vec<HidColl> = colls.into_iter().filter(|c| !NEVER_TOUCH.contains(&(c.vid, c.pid)) && asking((c.vid, c.pid))).collect();
+fn poll_with(colls: Vec<HidColl>, fresh_power: bool, quiet: bool) -> Vec<DeviceStatus> {
+    let colls: Vec<HidColl> = colls.into_iter().filter(|c| !NEVER_TOUCH.contains(&(c.vid, c.pid)) && asking(quiet, (c.vid, c.pid))).collect();
     let mut ctx = PollContext { colls, fresh_power, ..Default::default() };
     let ignored = ignored_devices();
     if !ignored.is_empty() {
@@ -848,14 +852,11 @@ mod missing_tests {
         assert!(!answers_as_input(0x054C, 0x0CE6)); // DualSense
         assert!(!answers_as_input(0x046D, 0xC547)); // a Logitech receiver
         // OFF (the default): every device may be asked, exactly as before.
-        set_quiet(false);
-        assert!(asking((drivers::moondrop::VID, drivers::moondrop::PID)));
-        assert!(asking((0x054C, 0x0CE6)));
+        assert!(asking(false, (drivers::moondrop::VID, drivers::moondrop::PID)));
+        assert!(asking(false, (0x054C, 0x0CE6)));
         // ON: only the input-answering device is left alone; every other keeps its normal cadence.
-        set_quiet(true);
-        assert!(!asking((drivers::moondrop::VID, drivers::moondrop::PID)));
-        assert!(asking((0x054C, 0x0CE6)));
-        assert!(asking((0x046D, 0xC547)));
-        set_quiet(false); // restore for the other tests
+        assert!(!asking(true, (drivers::moondrop::VID, drivers::moondrop::PID)));
+        assert!(asking(true, (0x054C, 0x0CE6)));
+        assert!(asking(true, (0x046D, 0xC547)));
     }
 }

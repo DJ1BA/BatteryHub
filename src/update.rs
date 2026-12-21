@@ -105,8 +105,14 @@ fn tag_from_redirect(location: &str, repo: &str) -> Option<String> {
         return None;
     }
     // The tag must carry a numeric version, so it can agree with the setup's name below.
-    let version = tag.trim_start_matches(['v', 'V']);
-    (!version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| tag.to_string())
+    tag_version(tag).map(|_| tag.to_string())
+}
+
+fn tag_version(tag: &str) -> Option<&str> {
+    let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+    let parts = version.split('.');
+    (parts.clone().count() <= 4 && parts.clone().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u32>().is_ok()))
+        .then_some(version)
 }
 
 /// Builds a release from a tag and its SHA256SUMS.txt: exactly one Windows x64 setup whose name
@@ -114,10 +120,7 @@ fn tag_from_redirect(location: &str, repo: &str) -> Option<String> {
 /// lines, other setups or platforms, and damaged manifests all give None. Every URL is the
 /// version-specific download of the configured repository (never `latest`, never another host).
 fn release_from_sums(tag: &str, sums: &str, repo: &str) -> Option<Release> {
-    let version = tag.trim_start_matches(['v', 'V']);
-    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return None;
-    }
+    let version = tag_version(tag)?;
     let setup_name = format!("{SETUP_PREFIX}v{version}.exe");
     let mut hash: Option<String> = None;
     let mut setups = 0;
@@ -222,10 +225,7 @@ fn split_objects(json: &str) -> Vec<&str> {
 /// repository's release downloads are ignored.
 fn parse_release(json: &str, repo: &str) -> Option<Release> {
     let tag = json_string(json, "tag_name")?;
-    let version = tag.trim_start_matches(['v', 'V']).to_string();
-    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return None;
-    }
+    let version = tag_version(&tag)?.to_string();
     let page_url = json_string(json, "html_url")
         .filter(|u| u.starts_with(&format!("https://github.com/{repo}/releases/")))
         .unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
@@ -853,6 +853,9 @@ mod tests {
         // A non-numeric tag is refused.
         assert!(release_from_sums("nightly", SUMS_15, TEST_REPO).is_none());
         assert!(tag_from_redirect("https://github.com/batteryhub-owner/BatteryHub/releases/download/nightly/SHA256SUMS.txt", TEST_REPO).is_none());
+        for invalid in ["v1..5", "v1.5.", "vv1.5", "v4294967296", "v1.2.3.4.5"] {
+            assert!(tag_version(invalid).is_none(), "{invalid}");
+        }
     }
 
     #[test]

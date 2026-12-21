@@ -28,9 +28,9 @@ pub const SETTLED_READS: u32 = 6;
 #[derive(Clone, Debug, Default)]
 pub struct InputWatch {
     /// `GetTickCount` when the read that is running, or last ran, started.
-    read_at: Option<u64>,
+    read_at: Option<u32>,
     /// `GetLastInputInfo().dwTime` seen at the last look.
-    last_input: Option<u64>,
+    last_input: Option<u32>,
     /// Reads in a row whose answer was the only input Windows saw.
     own_reads: u32,
     settled: bool,
@@ -38,21 +38,21 @@ pub struct InputWatch {
 
 impl InputWatch {
     /// A battery read is about to start, at `now` on the `GetTickCount` clock.
-    pub fn read_started(&mut self, now: u64) {
+    pub fn read_started(&mut self, now: u32) {
         self.read_at = Some(now);
     }
 
     /// Looks at Windows' idle timer: `last_input` is `GetLastInputInfo().dwTime`, on the same
     /// `GetTickCount` clock. Returns whether the PC counts as unattended, whose devices that answer
     /// with an input report must be left alone.
-    pub fn settle(&mut self, last_input: u64) -> bool {
+    pub fn settle(&mut self, last_input: u32) -> bool {
         // Only a change of the idle timer tells anything: an unchanged one means nothing was read
         // and nothing was touched.
         if self.last_input != Some(last_input) {
             self.last_input = Some(last_input);
             // Our own read's answer lands right after the request. Anything further away is the
             // user, even if it came between two reads.
-            let ours = self.read_at.is_some_and(|at| last_input.wrapping_sub(at) <= REPLY.as_millis() as u64);
+            let ours = !self.settled && self.read_at.is_some_and(|at| last_input.wrapping_sub(at) <= REPLY.as_millis() as u32);
             if ours {
                 self.own_reads = self.own_reads.saturating_add(1);
             } else {
@@ -70,6 +70,7 @@ impl InputWatch {
     pub fn resume(&mut self) {
         self.own_reads = 0;
         self.settled = false;
+        self.read_at = None;
     }
 
     pub fn settled(&self) -> bool {
@@ -83,7 +84,7 @@ mod tests {
 
     /// One quick read every ten seconds, each answered 100 ms later; the answer resets the idle
     /// timer, nobody else does.
-    fn read_then_answer(watch: &mut InputWatch, now: u64) -> bool {
+    fn read_then_answer(watch: &mut InputWatch, now: u32) -> bool {
         watch.read_started(now);
         watch.settle(now + 100)
     }
@@ -157,7 +158,7 @@ mod tests {
         let mut watch = InputWatch::default();
         // Reads that cross the 32-bit tick wrap are still attributed to us: wrapping_sub keeps the
         // answer inside the reply window.
-        let mut now = u64::from(u32::MAX) - 200;
+        let mut now = u32::MAX - 50;
         for _ in 0..SETTLED_READS {
             watch.read_started(now);
             watch.settle(now.wrapping_add(100));
@@ -168,5 +169,16 @@ mod tests {
         watch.read_started(now);
         assert!(!watch.settle(now.wrapping_add(5_000)));
         assert!(!watch.settled());
+    }
+
+    #[test]
+    fn real_input_after_quiet_starts_is_never_attributed_to_another_read() {
+        let mut watch = InputWatch::default();
+        for n in 1..=SETTLED_READS {
+            read_then_answer(&mut watch, n * 10_000);
+        }
+        assert!(watch.settled());
+        watch.read_started(70_000);
+        assert!(!watch.settle(70_100));
     }
 }

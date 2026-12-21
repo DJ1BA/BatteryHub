@@ -18,9 +18,8 @@
 //! pushes other 04 reports (byte 2 = 10, 03 or 0F) whose battery bytes read zero; a plugin that did
 //! not filter them showed a wrong level one time in five to ten reads, so they are rejected here.
 //!
-//! `04` (docked) is not proven to mean *active* charging, and the driver has not been run on a
-//! physical Legion Go here, so `charge_reported` stays false: the level and link are shown, but the
-//! charging rule is never driven from this driver until a confirmed charge state is available.
+//! `04` (docked) is not proven to mean active charging. `01` and `03` explicitly describe battery
+//! and charging state in the protocol, while `04` reports the level without a charging claim.
 //!
 //! Two physical sets (and several HID collections of one controller) are kept apart by the PnP
 //! container id, so the side key is stable per physical controller, not per PID. The generic
@@ -85,16 +84,14 @@ fn container_key(c: &HidColl) -> u32 {
 }
 
 fn status(pid: u16, ck: u32, side: &str, level: i32, state: u8) -> DeviceStatus {
-    let charging = matches!(state, CHARGING | DOCKED);
+    let charging = state == CHARGING;
     DeviceStatus {
         key: format!("legion-go:{}:{ck:08x}:{side}", hex4(pid)),
         name: side_name(side).to_string(),
         kind: DeviceKind::Gamepad,
         percent: level,
         charging,
-        // Not proven active charging (especially docked 04), and not hardware-verified here: the
-        // charging rule must not fire from this driver. See the module note.
-        charge_reported: false,
+        charge_reported: matches!(state, ON_BATTERY | CHARGING),
         via: "USB cable".to_string(),
         hw: Some((VID, pid)),
         // The controller keeps being enumerated when it sleeps, so do not leave a stale entry behind.
@@ -192,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn sides_keep_distinct_stable_keys_and_never_drive_the_rule() {
+    fn sides_keep_distinct_stable_keys_and_only_explicit_states_drive_the_rule() {
         use crate::charge_sleep::Charge;
         // Two physical sets share a PID but differ by container: their side keys must differ.
         let a_left = status(0x61EB, 0x1111_1111, "left", 80, ON_BATTERY);
@@ -202,12 +199,12 @@ mod tests {
         let a_right = status(0x61EB, 0x1111_1111, "right", 75, CHARGING);
         assert_ne!(a_left.key, a_right.key);
         assert_eq!(a_left.key, status(0x61EB, 0x1111_1111, "left", 80, ON_BATTERY).key);
-        // Docked / charging shows the link and a charging hint, but charge_reported stays false, so
-        // the quick-sleep rule never fires from this unverified driver.
+        // Docked alone is ambiguous; explicit charging and on-battery states are distinct.
         assert!(a_right.charging);
-        assert!(!a_right.charge_reported);
-        assert_eq!(Charge::from_reading(&a_right), Charge::Unknown);
-        assert_eq!(Charge::from_reading(&a_left), Charge::Unknown);
+        assert!(a_right.charge_reported);
+        assert_eq!(Charge::from_reading(&a_right), Charge::Charging);
+        assert_eq!(Charge::from_reading(&a_left), Charge::OnBattery);
+        assert_eq!(Charge::from_reading(&status(0x61EB, 0x1111_1111, "right", 75, DOCKED)), Charge::Unknown);
         assert_eq!(a_left.via, "USB cable");
         assert_eq!(a_right.via, "USB cable");
     }

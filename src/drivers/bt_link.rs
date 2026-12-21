@@ -18,9 +18,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows::Win32::Devices::Bluetooth::{AF_BTH, BTHPROTO_RFCOMM, SOCKADDR_BTH};
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Networking::WinSock::{
-    SEND_RECV_FLAGS, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_STREAM, SOCKET, SOL_SOCKET, WSADATA, WSAStartup, closesocket, connect, recv, send, setsockopt, socket,
+    FD_SET, FIONBIO, SEND_RECV_FLAGS, SO_ERROR, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_STREAM, SOCKET, SOL_SOCKET, TIMEVAL, WSADATA, WSAEINPROGRESS,
+    WSAEWOULDBLOCK, WSAGetLastError, WSAStartup, closesocket, connect, getsockopt, ioctlsocket, recv, select, send, setsockopt, socket,
 };
-use windows::core::GUID;
+use windows::core::{GUID, PSTR};
 
 use super::sdi::{CLASS_OF_DEVICE, DevSet, IS_CONNECTED};
 use crate::device::{Buds, DeviceKind, DeviceStatus, PollContext};
@@ -59,16 +60,34 @@ impl Drop for Socket {
 impl Socket {
     /// An RFCOMM connection to `service` of the device at `addr`, waiting at most `ms`.
     pub(super) fn connect(addr: u64, service: u128, ms: u32) -> Option<Self> {
+        if ms == 0 { return None; }
         static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !*STARTED.get_or_init(|| unsafe { WSAStartup(0x0202, &mut WSADATA::default()) } == 0) {
             return None;
         }
         let s = Socket(unsafe { socket(AF_BTH as i32, SOCK_STREAM, BTHPROTO_RFCOMM as i32) }.ok()?);
-        s.timeout(SO_SNDTIMEO, ms.max(1));
         // Port 0: Windows looks the channel up in the device's service records by this id.
         let to = SOCKADDR_BTH { addressFamily: AF_BTH, btAddr: addr, serviceClassId: GUID::from_u128(service), port: 0 };
-        let connected = unsafe { connect(s.0, (&raw const to).cast(), size_of::<SOCKADDR_BTH>() as i32) } == 0;
-        connected.then_some(s)
+        // SO_SNDTIMEO applies to send, not a blocking connect. Use nonblocking connect and
+        // wait for its completion within the session's remaining time.
+        let mut nonblocking = 1u32;
+        if unsafe { ioctlsocket(s.0, FIONBIO, &mut nonblocking) } != 0 { return None; }
+        if unsafe { connect(s.0, (&raw const to).cast(), size_of::<SOCKADDR_BTH>() as i32) } != 0 {
+            let error = unsafe { WSAGetLastError() };
+            if !matches!(error, WSAEWOULDBLOCK | WSAEINPROGRESS) { return None; }
+            let mut write = FD_SET { fd_count: 1, ..Default::default() };
+            write.fd_array[0] = s.0;
+            let mut failed = write;
+            let timeout = TIMEVAL { tv_sec: (ms / 1000) as i32, tv_usec: ((ms % 1000) * 1000) as i32 };
+            if unsafe { select(0, None, Some(&mut write), Some(&mut failed), Some(&timeout)) } <= 0 { return None; }
+            let mut error = 0i32;
+            let mut len = size_of::<i32>() as i32;
+            if unsafe { getsockopt(s.0, SOL_SOCKET, SO_ERROR, PSTR((&raw mut error).cast()), &mut len) } != 0 || error != 0 { return None; }
+        }
+        nonblocking = 0;
+        if unsafe { ioctlsocket(s.0, FIONBIO, &mut nonblocking) } != 0 { return None; }
+        s.timeout(SO_SNDTIMEO, ms.min(1000));
+        Some(s)
     }
 
     fn timeout(&self, which: i32, ms: u32) {
@@ -211,6 +230,7 @@ fn connected() -> Vec<Device> {
 pub(super) struct Reading {
     pub percent: i32,
     pub charging: bool,
+    pub charge_reported: bool,
     pub buds: Option<Buds>,
     /// Unix time of the actual report behind this reading.
     pub measured_at: u64,
@@ -218,12 +238,12 @@ pub(super) struct Reading {
 
 impl Reading {
     pub(super) fn level(percent: i32, charging: bool) -> Self {
-        Self { percent, charging, buds: None, measured_at: 0 }
+        Self { percent, charging, charge_reported: true, buds: None, measured_at: 0 }
     }
     /// Earbuds show their weaker bud; None when neither bud reports.
     pub(super) fn earbuds(buds: Buds) -> Option<Self> {
-        let (percent, charging) = buds.weaker()?;
-        Some(Self { percent, charging, buds: Some(buds), measured_at: 0 })
+        let (percent, charging) = buds.weaker().or(buds.case)?;
+        Some(Self { percent, charging, charge_reported: true, buds: Some(buds), measured_at: 0 })
     }
 }
 
@@ -239,6 +259,8 @@ struct Slot {
     /// generation still matches, so a stale result from a previous connection can never overwrite a
     /// newer device's slot.
     generation: u64,
+    /// The link disappeared or the machine resumed while its worker was running.
+    invalidated: bool,
 }
 
 static SLOTS: Mutex<Option<BTreeMap<String, Slot>>> = Mutex::new(None);
@@ -266,6 +288,9 @@ fn complete_session(slots: &mut BTreeMap<String, Slot>, id: &str, sess_gen: u64,
         return false;
     }
     slot.running = false;
+    if std::mem::take(&mut slot.invalidated) {
+        return false;
+    }
     match got {
         Some(mut r) => {
             r.measured_at = done;
@@ -279,6 +304,18 @@ fn complete_session(slots: &mut BTreeMap<String, Slot>, id: &str, sess_gen: u64,
         }
     }
     true
+}
+
+fn invalidate_sessions(slots: &mut BTreeMap<String, Slot>, present: &BTreeSet<&str>, resume: bool) {
+    slots.retain(|id, slot| {
+        if resume || !present.contains(id.as_str()) {
+            slot.last = None;
+            slot.next = 0;
+            slot.failures = 0;
+            slot.invalidated = slot.running;
+        }
+        slot.running || present.contains(id.as_str())
+    });
 }
 
 fn reserve_slot(slots: &mut BTreeMap<String, Slot>, id: &str, now: u64) -> bool {
@@ -308,7 +345,7 @@ fn status(container: &str, name: String, kind: DeviceKind, r: Reading, held: boo
         percent: r.percent,
         measured_at: Some(r.measured_at),
         charging: r.charging,
-        charge_reported: !held,
+        charge_reported: r.charge_reported && !held,
         charge_cached: held,
         measurement_held: held,
         buds: r.buds,
@@ -325,7 +362,7 @@ pub fn poll(ctx: &mut PollContext) {
     // Forget devices that disconnected (krisgfx9 f9848661 Keep): a reconnect is asked again at once,
     // and a gone device's cached reading no longer suppresses the Windows fallback.
     let present: BTreeSet<&str> = devices.iter().map(|d| d.container.as_str()).collect();
-    with_slots(|slots| slots.retain(|id, slot| slot.running || present.contains(id.as_str())));
+    with_slots(|slots| invalidate_sessions(slots, &present, ctx.fresh_power));
     if devices.is_empty() {
         return;
     }
@@ -349,6 +386,7 @@ pub fn poll(ctx: &mut PollContext) {
             let sess_gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
             slot.running = true;
             slot.generation = sess_gen;
+            slot.invalidated = false;
             slot.next = now + SESSION_EVERY; // provisional; the session fixes it on completion
             Some(sess_gen)
         });
@@ -384,7 +422,7 @@ pub fn poll(ctx: &mut PollContext) {
         if let Some(r) = last {
             let age = now.saturating_sub(r.measured_at);
             if age < KEEP_SECS {
-                ctx.out.push(status(&d.container, d.name.clone(), model.kind, r, age >= FRESH_SECS));
+                ctx.out.push(status(&d.container, d.name.clone(), model.kind, r, ctx.fresh_power || age >= FRESH_SECS));
             }
         }
     }
@@ -445,7 +483,7 @@ mod tests {
 
     #[test]
     fn a_held_reading_keeps_its_time_and_drives_no_rule() {
-        let r = Reading { percent: 70, charging: true, buds: None, measured_at: 1000 };
+        let r = Reading { percent: 70, charging: true, charge_reported: true, buds: None, measured_at: 1000 };
         let held = status("{C}", "WH-1000XM5".into(), DeviceKind::Headset, r, true);
         assert_eq!((held.percent, held.measured_at, held.measurement_held, held.charge_cached), (70, Some(1000), true, true));
         assert_eq!(crate::charge_sleep::Charge::from_reading(&held), crate::charge_sleep::Charge::Unknown);
@@ -455,6 +493,17 @@ mod tests {
         // The key is the container, so two same-named devices stay apart.
         assert_eq!(held.key, "bt:{C}");
         assert_eq!(fresh.bt_container, "{C}");
+    }
+
+    #[test]
+    fn case_only_battery_is_visible_and_a_level_without_charge_is_unknown() {
+        let buds = Buds { left: -1, right: -1, case: Some((61, false)), ..Default::default() };
+        let mut r = Reading::earbuds(buds).unwrap();
+        assert_eq!(r.percent, 61);
+        r.charge_reported = false;
+        let row = status("{C}", "FreeBuds 6".into(), DeviceKind::Earbuds, r, false);
+        assert_eq!(row.buds.unwrap().case, Some((61, false)));
+        assert_eq!(crate::charge_sleep::Charge::from_reading(&row), crate::charge_sleep::Charge::Unknown);
     }
 
     #[test]
@@ -483,5 +532,20 @@ mod tests {
         assert!(complete_session(&mut slots, "{C}", 2, None, 2200));
         assert_eq!(slots["{C}"].failures, 1);
         assert!(!complete_session(&mut slots, "{gone}", 5, Some(Reading::level(10, false)), 3000));
+    }
+
+    #[test]
+    fn disconnected_or_pre_resume_worker_cannot_restore_an_old_reading() {
+        for resume in [false, true] {
+            let mut slots = BTreeMap::from([("{C}".into(), Slot { running: true, generation: 1, last: Some(Reading::level(70, true)), next: 9999, ..Default::default() })]);
+            let present = if resume { BTreeSet::from(["{C}"]) } else { BTreeSet::new() };
+            invalidate_sessions(&mut slots, &present, resume);
+            assert!(slots["{C}"].running); // still occupies one of two worker slots
+            assert!(slots["{C}"].last.is_none());
+            assert!(!complete_session(&mut slots, "{C}", 1, Some(Reading::level(99, true)), 2000));
+            assert!(!slots["{C}"].running);
+            assert!(slots["{C}"].last.is_none());
+            assert_eq!(slots["{C}"].next, 0);
+        }
     }
 }

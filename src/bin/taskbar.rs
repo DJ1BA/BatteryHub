@@ -569,6 +569,8 @@ struct App {
     tip_for: Option<usize>,
     /// Whether the only input Windows saw came from our own reads (ferloom aaafc2d9, #1244).
     quiet: batteryhub::quiet::InputWatch,
+    /// Quiet mode captured when the current poll started, not when its result arrives.
+    poll_quiet: bool,
     tracking: bool,
     taskbar_created: u32,
     /// (taskbar client height, DPI, light theme) the strip was last rendered for; a change (e.g.
@@ -4886,15 +4888,15 @@ impl App {
         // state as a cached reading: a quiet skip is not a fresh answer, a confirmed removal, or a
         // missed report, so it neither drives nor counts against the rule (ferloom aaafc2d9, #1244).
         let augmented: Vec<DeviceStatus>;
-        let readings: &[DeviceStatus] = if batteryhub::device::is_quiet() {
+        let readings: &[DeviceStatus] = if self.poll_quiet && poll != charge_sleep::Poll::AfterResume {
             let mut v = readings.to_vec();
             for t in self.devices.values() {
                 let s = &t.status;
                 let Some(hw) = s.hw else { continue };
-                if !batteryhub::device::answers_as_input(hw.0, hw.1) || !s.connected || readings.iter().any(|r| r.key == s.key) {
+                if !batteryhub::device::answers_as_input(hw.0, hw.1) || !batteryhub::device::hid_present(hw) || !s.connected || s.asleep || readings.iter().any(|r| r.key == s.key) {
                     continue;
                 }
-                v.push(DeviceStatus { charge_cached: true, measurement_held: false, ..s.clone() });
+                v.push(DeviceStatus { charge_cached: true, measurement_held: false, usb_charge_power: None, ..s.clone() });
             }
             augmented = v;
             &augmented
@@ -4996,13 +4998,17 @@ impl App {
         let rescan = !self.scanned || self.devchange || self.forget;
         self.scanned = true;
         dbg_log(&format!("poll started (device change: {}, rescan: {rescan}, interval: {} min)", self.devchange, refresh_minutes()));
-        if let Some((now, _)) = input_clock() {
-            self.quiet.read_started(now);
+        self.poll_quiet = batteryhub::device::is_quiet() && !self.charge_resume;
+        if !self.poll_quiet && self.devices.values().any(|t| t.status.hw.is_some_and(|(v, p)| batteryhub::device::answers_as_input(v, p))) {
+            if let Some((now, _)) = input_clock() {
+                self.quiet.read_started(now);
+            }
         }
         if self.charge_resume {
             ui::run_async(self.main, WM_POLL_DONE, batteryhub::device::poll_devices_after_resume);
         } else {
-            ui::poll_async(self.main, WM_POLL_DONE, rescan);
+            let quiet = self.poll_quiet;
+            ui::run_async(self.main, WM_POLL_DONE, move || batteryhub::device::poll_devices_quiet(rescan, quiet));
         }
     }
 
@@ -5024,17 +5030,23 @@ impl App {
         if ids.is_empty() && !airpods {
             return;
         }
-        self.polling = true;
         let mut ids: Vec<(u16, u16)> = ids.into_iter().collect();
         // Their answers reset Windows' idle timer: while nobody is at the PC, leave them alone or it
         // never turns the display off or sleeps (ferloom aaafc2d9, #1244).
-        if batteryhub::device::is_quiet() {
+        self.poll_quiet = batteryhub::device::is_quiet();
+        if self.poll_quiet {
             ids.retain(|hw| !batteryhub::device::answers_as_input(hw.0, hw.1));
         }
+        if ids.is_empty() && !airpods {
+            return;
+        }
+        self.polling = true;
         dbg_log(&format!("quick read of {ids:04X?}{}", if airpods { " + AirPods" } else { "" }));
         let ids2 = ids.clone();
-        if let Some((now, _)) = input_clock() {
-            self.quiet.read_started(now);
+        if ids.iter().any(|&(v, p)| batteryhub::device::answers_as_input(v, p)) {
+            if let Some((now, _)) = input_clock() {
+                self.quiet.read_started(now);
+            }
         }
         QUICK_IDS.with(|q| *q.borrow_mut() = ids);
         ui::run_async(self.main, WM_QUICK_DONE, move || {
@@ -5116,6 +5128,12 @@ impl App {
             }
             let hw = t.status.hw;
             if keys.contains(k) || polled.is_some_and(|ids| hw.is_none_or(|hw| !ids.contains(&hw))) {
+                return true;
+            }
+            if self.poll_quiet && hw.is_some_and(|(v, p)| batteryhub::device::answers_as_input(v, p) && hid_present((v, p))) {
+                // This was an intentional skip. Keep the existing row and its measurement time.
+                t.status.measurement_held = true;
+                t.status.charge_cached = true;
                 return true;
             }
             let age = now.saturating_duration_since(t.seen).as_secs();
@@ -5690,8 +5708,8 @@ impl App {
     fn wake_reads(&mut self) {
         if self.quiet.settled() {
             dbg_log("the user is back: reading the devices that answer as input again");
-            self.quiet.resume();
         }
+        self.quiet.resume();
         batteryhub::device::set_quiet(false);
     }
 
@@ -6076,8 +6094,11 @@ fn prepare_main_window(main: HWND) {
     batteryhub::main_window::set_charge_sleep_hook(|rule| {
         with_app(|a| a.configure_charge_sleep(rule));
     });
-    batteryhub::main_window::set_refresh_hook(|| {
-        with_app(|a| a.manual_refresh(false));
+    batteryhub::main_window::set_refresh_hook(|rescan| {
+        with_app(|a| {
+            a.devchange |= rescan;
+            a.manual_refresh(false);
+        });
     });
     batteryhub::main_window::set_editor_hook(move || n9::open(main, true));
     batteryhub::main_window::set_auto_hook(move |on| n9::set_auto(main, on));
@@ -6269,11 +6290,11 @@ fn set_language(code: &str) {
 
 /// `GetTickCount` and `GetLastInputInfo().dwTime`, both on the same millisecond clock
 /// (ferloom aaafc2d9, #1244).
-fn input_clock() -> Option<(u64, u64)> {
+fn input_clock() -> Option<(u32, u32)> {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    unsafe { GetLastInputInfo(&mut info) }.as_bool().then(|| (u64::from(unsafe { GetTickCount() }), u64::from(info.dwTime)))
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then(|| (unsafe { GetTickCount() }, info.dwTime))
 }
 
 fn refresh_minutes() -> u32 {
@@ -8085,6 +8106,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                                 batteryhub::device::set_quiet(settled);
                             }
                         } else {
+                            a.quiet.resume();
                             batteryhub::device::set_quiet(false);
                         }
                         a.start_quick();
@@ -8886,6 +8908,26 @@ mod tests {
             app.retain_missing_devices(&poll.out, polled, seen, |_| false);
             assert!(app.visible().is_empty());
         }
+    }
+
+    #[test]
+    fn quiet_full_poll_keeps_the_measurement_until_the_receiver_is_removed() {
+        let hw = (batteryhub::drivers::moondrop::VID, batteryhub::drivers::moondrop::PID);
+        let key = "moondrop:0133";
+        let seen = Instant::now();
+        let mut app = App::default();
+        app.poll_quiet = true;
+        app.devices.insert(key.into(), Tracked {
+            status: DeviceStatus { key: key.into(), percent: 73, hw: Some(hw), grace_sec: 60, measured_at: Some(100), ..Default::default() },
+            seen, reported: "MOONDROP GM01 Pro".into(),
+        });
+        app.retain_missing_devices(&[], None, seen + Duration::from_secs(3600), |id| id == hw);
+        let tracked = &app.devices[key];
+        assert_eq!(tracked.status.measured_at, Some(100));
+        assert_eq!(tracked.seen, seen);
+        assert!(tracked.status.measurement_held && !tracked.status.asleep);
+        app.retain_missing_devices(&[], None, seen + Duration::from_secs(3600), |_| false);
+        assert!(!app.devices.contains_key(key));
     }
 
     #[test]

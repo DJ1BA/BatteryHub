@@ -47,7 +47,7 @@ fn query() -> [u8; 14] {
 }
 
 /// Parses one whole frame (header, length, CRC and TLV bounds all checked). Pure: unit-tested.
-fn parse_frame(p: &[u8]) -> Option<Buds> {
+fn parse_frame(p: &[u8]) -> Option<(Buds, bool)> {
     let n = p.len();
     if n < 8 || p[0] != 0x5a || p[3] != 0 || p[4] != 1 || (p[5] != 8 && p[5] != 0x27) {
         return None;
@@ -61,6 +61,7 @@ fn parse_frame(p: &[u8]) -> Option<Buds> {
     let mut level = [-1i32; 3];
     let mut charging = [false; 3];
     let mut split = false;
+    let mut charge_reported = false;
     let mut i = 6;
     while i < n - 2 {
         if n - 2 - i < 2 {
@@ -72,12 +73,15 @@ fn parse_frame(p: &[u8]) -> Option<Buds> {
             return None;
         }
         if ty == 2 && len == 3 {
+            if split { return None; }
             split = true;
             for j in 0..3 {
                 level[j] = if (1..=100).contains(&p[i + j]) { i32::from(p[i + j]) } else { -1 };
             }
         }
         if ty == 3 && len == 3 {
+            if charge_reported || p[i..i + 3].iter().any(|&v| v > 1) { return None; }
+            charge_reported = true;
             for j in 0..3 {
                 charging[j] = p[i + j] == 1;
             }
@@ -87,17 +91,17 @@ fn parse_frame(p: &[u8]) -> Option<Buds> {
     if !split || (level[0] < 0 && level[1] < 0 && level[2] < 0) {
         return None;
     }
-    Some(Buds {
+    Some((Buds {
         left: level[0],
         right: level[1],
         left_charging: charging[0],
         right_charging: charging[1],
         case: (level[2] >= 0).then_some((level[2], charging[2])),
-    })
+    }, charge_reported))
 }
 
 /// The first whole battery frame in `buf`; a false 0x5a header or a partial frame is skipped.
-fn find_battery(buf: &[u8]) -> Option<Buds> {
+fn find_battery(buf: &[u8]) -> Option<(Buds, bool)> {
     let n = buf.len();
     for i in 0..n.saturating_sub(7) {
         if buf[i] != 0x5a {
@@ -118,7 +122,10 @@ fn session<L: Link>(socket: &L, end: &Deadline) -> Option<Reading> {
     if !socket.send(&query()) {
         return None;
     }
-    bt_link::read_until(socket, end, find_battery).and_then(Reading::earbuds)
+    let (buds, charge_reported) = bt_link::read_until(socket, end, find_battery)?;
+    let mut reading = Reading::earbuds(buds)?;
+    reading.charge_reported = charge_reported;
+    Some(reading)
 }
 
 fn read(d: &Device, end: &Deadline) -> Option<Reading> {
@@ -168,20 +175,21 @@ mod tests {
 
     #[test]
     fn reads_levels_and_charging_per_component() {
-        let b = find_battery(&frame(8, 90, 80, 65)).unwrap();
+        let (b, confirmed) = find_battery(&frame(8, 90, 80, 65)).unwrap();
+        assert!(confirmed);
         assert_eq!((b.left, b.right, b.case), (90, 80, Some((65, true))));
         assert!(!b.left_charging && b.right_charging);
         // Command 0x27 is also a battery reply; 0 and 255 are absent, 100 is valid.
-        let b = find_battery(&frame(0x27, 0, 255, 100)).unwrap();
+        let (b, _) = find_battery(&frame(0x27, 0, 255, 100)).unwrap();
         assert_eq!((b.left, b.right, b.case), (-1, -1, Some((100, true))));
         // An absent case is not shown.
-        let b = find_battery(&frame(8, 90, 80, 0)).unwrap();
+        let (b, _) = find_battery(&frame(8, 90, 80, 0)).unwrap();
         assert_eq!(b.case, None);
         assert_eq!(b.left, 90);
         // All absent: no reading.
         assert!(find_battery(&frame(8, 0, 0, 0)).is_none());
         // Out-of-range case level is absent, the rest stays.
-        let b = find_battery(&frame(8, 90, 80, 101)).unwrap();
+        let (b, _) = find_battery(&frame(8, 90, 80, 101)).unwrap();
         assert_eq!(b.case, None);
         assert_eq!(b.left, 90);
     }
@@ -216,7 +224,7 @@ mod tests {
         // A false 0x5a header and noise before the real frame, coalesced in one read.
         let mut stream = vec![0x99, 0x5a, 0xff, 0xff];
         stream.extend_from_slice(&f);
-        let b = find_battery(&stream).unwrap();
+        let (b, _) = find_battery(&stream).unwrap();
         assert_eq!(b.case, Some((100, true)));
         // The frame split across two reads is reassembled by read_until.
         struct Mock {
@@ -234,5 +242,18 @@ mod tests {
         let mock = Mock { replies: RefCell::new(vec![g[..6].to_vec(), g[6..].to_vec()].into_iter().collect()) };
         let r = session(&mock, &Deadline::in_ms(60_000)).unwrap();
         assert_eq!(r.buds.unwrap().left, 90);
+    }
+
+    #[test]
+    fn a_level_without_a_charge_tlv_is_not_a_confirmed_removal() {
+        let mut f = frame(8, 90, 80, 65);
+        f.drain(11..16);
+        f[2] -= 5;
+        let n = f.len();
+        let c = crc(&f[..n - 2]);
+        f[n - 2..].copy_from_slice(&c.to_be_bytes());
+        let (buds, confirmed) = find_battery(&f).unwrap();
+        assert_eq!(buds.left, 90);
+        assert!(!confirmed);
     }
 }

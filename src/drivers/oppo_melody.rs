@@ -66,21 +66,23 @@ pub(super) fn parse(p: &[u8]) -> Option<Buds> {
     let d = if p.len() >= 2 && p[0] == 0 { &p[1..] } else { p };
     let count = usize::from(*d.first()?);
     let mut buds = Buds { left: -1, right: -1, ..Default::default() };
-    let pairs = count > 0 && count <= 8 && d.len() >= 1 + count * 2 && (0..count).all(|i| (1..=3).contains(&d[1 + i * 2]));
+    let pairs = (1..=3).contains(&count) && d.len() == 1 + count * 2 && (0..count).all(|i| (1..=3).contains(&d[1 + i * 2]));
     if pairs {
+        let mut seen = [false; 3];
         for i in 0..count {
+            let component = d[1 + i * 2];
+            if std::mem::replace(&mut seen[(component - 1) as usize], true) {
+                return None;
+            }
             let raw = d[2 + i * 2];
-            put(&mut buds, d[1 + i * 2], raw & 0x7F, raw & 0x80 != 0);
+            put(&mut buds, component, raw & 0x7F, raw & 0x80 != 0);
         }
-    } else if count == 4 && d.len() >= 7 {
+    } else if count == 4 && d.len() >= 7 && [2, 4, 6].into_iter().all(|i| d[i] <= 1) {
         put(&mut buds, 1, d[1], d[2] != 0);
         put(&mut buds, 2, d[3], d[4] != 0);
         put(&mut buds, 3, d[5], d[6] != 0);
     } else {
-        for i in (0..d.len().saturating_sub(1)).step_by(2) {
-            let raw = d[i + 1];
-            put(&mut buds, d[i], raw & 0x7F, raw & 0x80 != 0);
-        }
+        return None;
     }
     (buds.left >= 0 || buds.right >= 0 || buds.case.is_some()).then_some(buds)
 }
@@ -101,7 +103,11 @@ fn find(buf: &[u8]) -> Option<Buds> {
         }
         let cmd = u16::from_le_bytes([buf[at + 4], buf[at + 5]]);
         let plen = usize::from(u16::from_le_bytes([buf[at + 7], buf[at + 8]]));
-        let payload = &buf[at + 9..(at + 9 + plen).min(at + len)];
+        if buf[at + 2..at + 4] != [0, 0] || buf[at + 6] != 0xF0 || plen + 9 != len {
+            at += 1;
+            continue;
+        }
+        let payload = &buf[at + 9..at + len];
         let battery = match (cmd, payload) {
             (0x8106, _) => Some(payload),
             (0x0204, [0x01, rest @ ..]) => Some(rest),
@@ -200,13 +206,17 @@ mod tests {
         assert!(find(&good[..good.len() - 1]).is_none());
         assert!(find(&[]).is_none());
         assert!(find(&[0xAA, 0x07]).is_none());
-        // The strict pairs path needs every component in 1..3; an unknown one falls to the lenient
-        // pair reader, which still only accepts levels 1..100 (here left = 7 %, in bounds, no panic).
-        assert_eq!(parse(&[0x00, 0x01, 0x07, 0x50]).map(|b| b.left), Some(7));
+        // A malformed count or component cannot be reinterpreted as a level or charge flag.
+        assert!(parse(&[0x00, 0x01, 0x07, 0x50]).is_none());
         assert!(parse(&[0x00, 0x01, 0x01, 0x7F]).is_none()); // 127 > 100
-        // A count that overruns the payload fails the strict pairs path; the lenient fallback still
-        // reads only in-bounds bytes (no panic, no out-of-bounds read).
-        let _ = parse(&[0x00, 0x08, 0x01, 0x50]);
+        assert!(parse(&[0x00, 0x08, 0x01, 0x50]).is_none());
+        assert!(parse(&[0x00, 0x02, 0x01, 0x50, 0x01, 0xD0]).is_none());
+        let mut bad = good.clone();
+        bad[7] += 1;
+        assert!(find(&bad).is_none());
+        let mut bad = good.clone();
+        bad[6] = 0;
+        assert!(find(&bad).is_none());
         assert!(parse(&[0x00]).is_none());
     }
 

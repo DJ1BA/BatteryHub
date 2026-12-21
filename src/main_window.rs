@@ -158,7 +158,7 @@ struct ChargeRuleDevice {
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     /// Set by the running widget: re-read the devices now.
-    static REFRESH_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    static REFRESH_HOOK: RefCell<Option<Box<dyn Fn(bool)>>> = const { RefCell::new(None) };
     /// Set by the running widget: open the N9 preset/game editor in process.
     static EDITOR_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static DEVICE_ACTION_HOOK: RefCell<Option<Box<dyn Fn(&str, crate::settings::DeviceAction)>>> = const { RefCell::new(None) };
@@ -215,7 +215,7 @@ fn apply_settings() {
 }
 
 /// Lets the Overview "Refresh" button ask the widget to re-read the devices.
-pub fn set_refresh_hook(f: impl Fn() + 'static) {
+pub fn set_refresh_hook(f: impl Fn(bool) + 'static) {
     REFRESH_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
 }
 
@@ -965,7 +965,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     IDC_REFRESH | IDC_CHECK_AGAIN => {
                         REFRESH_HOOK.with(|h| {
                             if let Some(f) = h.borrow().as_ref() {
-                                f();
+                                f(id == IDC_CHECK_AGAIN);
                             }
                         });
                         set_text(IDC_FRESHNESS, &tr("Refresh requested; the widget re-reads the devices."));
