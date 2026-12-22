@@ -172,6 +172,8 @@ pub struct Ancestry {
     pub virtual_bus: bool,
     /// A Bluetooth HID ancestor (`BTHENUM\...` / `BTHLEDEVICE\...`): the link is Bluetooth.
     pub bluetooth: bool,
+    /// The physical classic Bluetooth device address, if the full parent chain contains it.
+    pub bluetooth_address: Option<String>,
     /// A USB ancestor without a virtual bus: the link is a physical USB chain.
     pub usb: bool,
 }
@@ -180,6 +182,7 @@ pub struct Ancestry {
 /// real-world chains, including a virtual bus that presents a fake USB root hub.
 pub fn classify_chain<'a>(chain: impl IntoIterator<Item = &'a str>) -> Ancestry {
     let mut a = Ancestry::default();
+    let mut conflicting_address = false;
     for id in chain {
         let u = id.to_ascii_uppercase();
         // Every physical chain ends at the normal tree root ROOT\ACPI_HAL\0000; that is NOT a
@@ -189,6 +192,16 @@ pub fn classify_chain<'a>(chain: impl IntoIterator<Item = &'a str>) -> Ancestry 
             a.virtual_bus = true;
         } else if u.starts_with("BTHENUM\\") || u.starts_with("BTHLEDEVICE\\") || u.starts_with("BTHLE\\") {
             a.bluetooth = true;
+            let address = u.strip_prefix("BTHENUM\\DEV_").and_then(|id| id.split_once('\\').map(|(addr, _)| addr))
+                .or_else(|| u.strip_prefix("BTHENUM\\{").and_then(|id| id.strip_suffix("_C00000000"))
+                    .and_then(|id| id.rsplit_once('&').map(|(_, addr)| addr)));
+            if let Some(address) = address
+                && address.len() == 12 && address.bytes().all(|b| b.is_ascii_hexdigit()) && address != "000000000000" && address != "FFFFFFFFFFFF"
+            {
+                let address = address.to_ascii_lowercase();
+                conflicting_address |= a.bluetooth_address.as_ref().is_some_and(|known| known != &address);
+                a.bluetooth_address = Some(address);
+            }
         } else if u.starts_with("USB\\") {
             a.usb = true;
         }
@@ -196,6 +209,9 @@ pub fn classify_chain<'a>(chain: impl IntoIterator<Item = &'a str>) -> Ancestry 
     // A Bluetooth controller's radio is itself USB: the BT ancestor is what names the transport.
     if a.bluetooth {
         a.usb = false;
+    }
+    if a.virtual_bus || conflicting_address {
+        a.bluetooth_address = None;
     }
     a
 }

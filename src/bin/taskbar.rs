@@ -5126,6 +5126,13 @@ impl App {
             if self.merged.contains_key(k) {
                 return false; // a joined connection is now part of its target (#644)
             }
+            if let Some(identity) = t.status.verified_id.as_deref()
+                && fresh.iter().any(|row| row.connected && row.key != *k && row.verified_id.as_deref() == Some(identity))
+            {
+                // The same physical controller has moved to another source or transport.
+                // Do not retain its old row as a second sleeping device during the grace period.
+                return false;
+            }
             let hw = t.status.hw;
             if keys.contains(k) || polled.is_some_and(|ids| hw.is_none_or(|hw| !ids.contains(&hw))) {
                 return true;
@@ -8928,6 +8935,25 @@ mod tests {
         assert!(tracked.status.measurement_held && !tracked.status.asleep);
         app.retain_missing_devices(&[], None, seen + Duration::from_secs(3600), |_| false);
         assert!(!app.devices.contains_key(key));
+    }
+
+    #[test]
+    fn a_verified_dualsense_source_switch_drops_only_the_old_row_of_that_controller() {
+        let hw = (0x054C, 0x0CE6);
+        let seen = Instant::now();
+        let a = batteryhub::ps_id::id_of(hw.1, "021122334455").unwrap();
+        let b = batteryhub::ps_id::id_of(hw.1, "021122334456").unwrap();
+        let mut app = App::default();
+        for (key, identity) in [("ps:0ce6:1001", &a), ("ps:0ce6:1002", &b)] {
+            app.devices.insert(key.into(), Tracked {
+                status: DeviceStatus { key: key.into(), verified_id: Some(identity.clone()), percent: 85, hw: Some(hw), grace_sec: 300, ..Default::default() },
+                seen, reported: "DualSense".into(),
+            });
+        }
+        let fresh = [DeviceStatus { key: "ps:dsx:021122334455".into(), verified_id: Some(a), percent: 85, ..Default::default() }];
+        app.retain_missing_devices(&fresh, None, seen, |_| true);
+        assert!(!app.devices.contains_key("ps:0ce6:1001"));
+        assert!(app.devices.contains_key("ps:0ce6:1002"));
     }
 
     #[test]

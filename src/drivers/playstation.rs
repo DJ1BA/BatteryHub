@@ -214,7 +214,15 @@ fn controller_mac(d: &HidDev, c: &HidColl, bt: bool) -> Option<String> {
             None => {}
         }
     }
-    let mac = pairing_info(c.feat_len() as usize, bt, |buf| d.get_feature_raw(buf));
+    let feature = pairing_info(c.feat_len() as usize, bt, |buf| d.get_feature_raw(buf));
+    // Bluetooth's remote device address is also present in the physical PnP parent chain.
+    // It is independent of the HID collection and available even if feature 0x09 is blocked.
+    let pnp = bt.then(|| sdi::ancestry_of_interface(&c.path)).flatten()
+        .and_then(|a| a.bluetooth_address).and_then(|m| dsx::canonical_mac(&m));
+    let mac = match (feature, pnp) {
+        (Some(feature), Some(pnp)) if feature != pnp => None,
+        (feature, pnp) => feature.or(pnp),
+    };
     if let Ok(mut cache) = MAC_CACHE.lock() {
         cache.get_or_insert_with(HashMap::new).insert(c.path.clone(), MacEntry { mac: mac.clone(), tried: now });
     }
@@ -236,6 +244,9 @@ pub struct HiddenPhysical {
     /// The HID devnode instance id: a stable key for the "no fresh data" row when DSX never
     /// answered (no MAC identity is known then).
     pub instance: String,
+    /// Physical container and remote Bluetooth address, when Windows can prove them.
+    pub container: Option<String>,
+    pub mac: Option<String>,
 }
 
 /// The HID device-interface path prefix a HID devnode instance maps to. The interface path is
@@ -287,6 +298,11 @@ pub fn hidden_physical(opened: &[String]) -> Vec<HiddenPhysical> {
 }
 
 fn lookup_hidden(opened: &[String]) -> Vec<HiddenPhysical> {
+    let accessible: Vec<_> = opened.iter().filter(|p| crate::report::parse_ids(p).is_some_and(|(v, pid)| v == 0x054C && (is_ds4(pid) || is_dualsense(pid))))
+        .filter_map(|path| {
+            let a = sdi::ancestry_of_interface(path)?;
+            (!a.virtual_bus && (a.bluetooth || a.usb)).then(|| (sdi::container_of_interface(path), a.bluetooth_address))
+        }).collect();
     let opened: Vec<String> = opened.iter().map(|p| p.to_ascii_lowercase()).collect();
     let mut out: Vec<HiddenPhysical> = Vec::new();
     let Some(set) = DevSet::present(Some("HID")) else { return out };
@@ -300,13 +316,26 @@ fn lookup_hidden(opened: &[String]) -> Vec<HiddenPhysical> {
             continue;
         }
         let Some(a) = sdi::ancestry_of_devnode(inst) else { continue };
-        if let Some(bt) = hidden_decision(inst, &a, &opened)
-            && !out.iter().any(|h| h.pid == pid && h.bt == bt)
-        {
-            out.push(HiddenPhysical { pid, bt, instance: inst.clone() });
+        let Some(bt) = hidden_decision(inst, &a, &opened) else { continue };
+        let container = n.container();
+        let mac = a.bluetooth_address.and_then(|m| dsx::canonical_mac(&m));
+        // A composite controller can have additional non-openable HID collections. One
+        // readable collection of this physical container/address is sufficient.
+        if accessible.iter().any(|(c, m)| same_physical_container(container.as_deref(), mac.as_deref(), c.as_deref(), m.as_deref())) {
+            continue;
+        }
+        if !out.iter().any(|h| h.pid == pid && h.bt == bt && same_physical_container(container.as_deref(), mac.as_deref(), h.container.as_deref(), h.mac.as_deref())) {
+            out.push(HiddenPhysical { pid, bt, instance: inst.clone(), container, mac });
         }
     }
     out
+}
+
+fn same_physical_container(container: Option<&str>, mac: Option<&str>, other_container: Option<&str>, other_mac: Option<&str>) -> bool {
+    if let (Some(a), Some(b)) = (mac, other_mac) {
+        return a == b;
+    }
+    container.is_some() && container == other_container
 }
 
 /// Whether the HidHide filter driver is installed (its service key exists). Used only to name the
@@ -445,14 +474,31 @@ fn dsx_fallback(
         }
         dsx::Probe::Disabled => {}
     }
-    // A hidden physical controller with no DSX row and no virtual row of its model: show
-    // "No fresh data" on a stable key (the DSX identity when known, else the hidden devnode).
+    append_hidden_rows(&mut out, &mut covered, hidden, virtuals, direct, direct_ids);
+    (out, covered)
+}
+
+/// A PnP-only placeholder must not recreate a DSX row already superseded by direct HID.
+/// Identity is derived only from the actual hidden controller, never a remembered DSX row of
+/// the same model: another controller may have been connected since then.
+fn append_hidden_rows(out: &mut Vec<DeviceStatus>, covered: &mut Vec<u16>, hidden: &[HiddenPhysical], virtuals: &[&HidColl], direct: &std::collections::BTreeMap<u16, usize>, direct_ids: &[(u16, String)]) {
     for h in hidden {
-        if covered.contains(&h.pid) || virtuals.iter().any(|c| c.pid == h.pid) {
+        let identity = h.mac.as_deref().and_then(|mac| ps_id::id_of(h.pid, mac));
+        if let Some(mac) = h.mac.as_deref().filter(|_| identity.is_some()) {
+            if direct_ids.iter().any(|(pid, id)| *pid == h.pid && id == mac)
+                || out.iter().any(|row| row.verified_id.as_ref() == identity.as_ref() && identity.is_some()) {
+                continue;
+            }
+        } else if covered.contains(&h.pid) || virtuals.iter().any(|c| c.pid == h.pid) || direct.contains_key(&h.pid) {
+            // An anonymous leftover collection is not evidence of another gamepad. A real second
+            // controller with a different address still has its own DSX row above.
             continue;
         }
-        let dsx_dev = last.iter().find(|(d, _)| d.pid == h.pid).map(|(d, _)| d);
-        let key = dsx_dev.map(dsx::row_key).unwrap_or_else(|| format!("ps:hidden:{}", fnv1a(&h.instance)));
+        let key = if identity.is_some() {
+            format!("ps:dsx:{}", h.mac.as_deref().unwrap())
+        } else {
+            format!("ps:hidden:{}", fnv1a(h.container.as_deref().unwrap_or(&h.instance)))
+        };
         out.push(DeviceStatus {
             key,
             name: model_name(h.pid).into(),
@@ -463,12 +509,31 @@ fn dsx_fallback(
             level_text: crate::i18n::tr("No fresh data"),
             connected: true,
             vid: 0x054C,
-            verified_id: dsx_dev.and_then(|d| ps_id::id_of(d.pid, &d.mac)),
+            verified_id: identity,
             ..Default::default()
         });
         covered.push(h.pid);
     }
-    (out, covered)
+}
+
+fn deduplicate_verified_rows(readings: &mut Vec<DeviceStatus>) {
+    if readings.iter().filter(|row| row.verified_id.is_some()).take(2).count() < 2 {
+        return;
+    }
+    let rank = |s: &DeviceStatus| (s.percent >= 0, !s.measurement_held, s.charge_reported, s.source != "DSX", s.charging);
+    let mut unique: Vec<DeviceStatus> = Vec::with_capacity(readings.len());
+    for row in std::mem::take(readings) {
+        if let Some(identity) = row.verified_id.as_deref()
+            && let Some(previous) = unique.iter_mut().find(|r| r.verified_id.as_deref() == Some(identity))
+        {
+            if rank(&row) > rank(previous) {
+                *previous = row;
+            }
+        } else {
+            unique.push(row);
+        }
+    }
+    *readings = unique;
 }
 
 pub fn poll(ctx: &mut PollContext) {
@@ -580,6 +645,7 @@ pub fn poll(ctx: &mut PollContext) {
         ctx.out.push(no_data(c, h));
         ctx.claim(c.vid, c.pid);
     }
+    deduplicate_verified_rows(&mut ctx.out);
 }
 
 #[cfg(test)]
@@ -692,6 +758,44 @@ mod tests {
         assert_eq!(hidden_decision(usb_inst, &usb, &[]), Some(false));
         // Unknown ancestry (no proof) is not claimed as hidden.
         assert_eq!(hidden_decision(usb_inst, &sdi::Ancestry::default(), &[]), None);
+    }
+
+    #[test]
+    fn a_remote_bluetooth_address_can_identify_the_physical_parent_only() {
+        let service = r"BTHENUM\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0CE6\7&4816060&1&021122334455_C00000000";
+        let dev = r"BTHENUM\DEV_021122334455\7&4816060&1";
+        let a = sdi::classify_chain([service, dev, r"ROOT\ACPI_HAL\0000"]);
+        assert_eq!(a.bluetooth_address.as_deref(), Some("021122334455"));
+        let virtual_device = sdi::classify_chain([service, r"ROOT\USB\0000"]);
+        assert!(virtual_device.bluetooth_address.is_none());
+        let conflicting = sdi::classify_chain([service, r"BTHENUM\DEV_021122334456\7&4816060&1"]);
+        assert!(conflicting.bluetooth_address.is_none());
+    }
+
+    #[test]
+    fn a_hidden_extra_collection_cannot_recreate_the_direct_dualsense_row() {
+        let a = "021122334455".to_string();
+        let b = "021122334456".to_string();
+        let hidden = |mac: Option<String>| HiddenPhysical { pid: 0x0CE6, bt: true, instance: "collection".into(), container: None, mac };
+        let mut rows = vec![DeviceStatus { key: "ps:0ce6:1001".into(), percent: 85, verified_id: ps_id::id_of(0x0CE6, &a), charge_reported: true, ..Default::default() }];
+        let mut covered = Vec::new();
+        let direct = std::collections::BTreeMap::from([(0x0CE6, 1)]);
+        let ids = [(0x0CE6, a.clone())];
+        append_hidden_rows(&mut rows, &mut covered, &[hidden(Some(a.clone())), hidden(None)], &[], &direct, &ids);
+        assert_eq!(rows.len(), 1);
+        // A physically different controller, even with no fresh level, must remain visible.
+        append_hidden_rows(&mut rows, &mut covered, &[hidden(Some(b.clone()))], &[], &direct, &ids);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].key, format!("ps:dsx:{b}"));
+        assert_eq!(rows[1].percent, -1);
+        let duplicate = DeviceStatus { key: format!("ps:dsx:{a}"), percent: -1, verified_id: ps_id::id_of(0x0CE6, &a), ..Default::default() };
+        rows.insert(0, duplicate);
+        deduplicate_verified_rows(&mut rows);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].key.as_str(), rows[0].percent), ("ps:0ce6:1001", 85));
+        assert!(same_physical_container(Some("container-a"), None, Some("container-a"), None));
+        assert!(!same_physical_container(Some("container-a"), Some(&a), Some("container-a"), Some(&b)));
+        assert!(!same_physical_container(None, None, None, None));
     }
 
     #[test]
